@@ -665,6 +665,42 @@ fn has_non_finite_float(value: &Value<'_>) -> bool {
     }
 }
 
+/// Checks that the two ways to parse JSON text agree: `parse_owned_jsonb_with_buf`
+/// writes the bytes that encoding the `Value` of `parse_value` gives, which
+/// decode, or both fail with the same error, at a position in the text, and
+/// the buffer is left as it was. The first byte picks the options.
+pub fn check_json_text_diff(data: &[u8]) {
+    let Some((&bits, text)) = data.split_first() else {
+        return;
+    };
+    let options = ParseOptions::new()
+        .standard_mode(bits & 1 != 0)
+        .reject_out_of_range_numbers(bits & 2 != 0)
+        .allow_duplicate_keys(bits & 4 != 0);
+    let prefix = [0xAA, 0xBB, 0xCC];
+
+    let mut direct = prefix.to_vec();
+    let direct_result = options.parse_owned_jsonb_with_buf(text, &mut direct);
+    let expected = options.parse_value(text).and_then(|value| value.to_vec());
+    match (&direct_result, &expected) {
+        (Ok(()), Ok(expected)) => {
+            let written = &direct[prefix.len()..];
+            assert_eq!(written, expected);
+            RawJsonb::new(written)
+                .to_value()
+                .expect("written JSONB must decode");
+        }
+        (Err(err), Err(expected)) => {
+            assert_eq!(err, expected);
+            assert_eq!(direct, prefix);
+            if let Error::Syntax(_, pos) = err {
+                assert!(*pos <= text.len() && (*pos > 0 || text.is_empty()));
+            }
+        }
+        _ => panic!("{direct_result:?}, value {expected:?}"),
+    }
+}
+
 /// Fuzzes arbitrary bytes interpreted as a JSONPath, key path, or canonical
 /// key path.
 ///

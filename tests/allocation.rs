@@ -68,6 +68,23 @@ fn total_allocation(f: impl FnOnce()) -> usize {
 }
 
 #[test]
+fn parsing_an_empty_array_needs_no_heap_allocation() {
+    let total = total_allocation(|| {
+        assert!(matches!(parse_value(b"[]").unwrap(), Value::Array(v) if v.is_empty()));
+    });
+    assert_eq!(total, 0);
+}
+
+#[test]
+fn parsing_simple_escapes_allocates_only_the_decoded_string() {
+    let total = total_allocation(|| {
+        let value = parse_value(br#""abc\nxyz""#).unwrap();
+        assert!(matches!(value, Value::String(s) if s == "abc\nxyz"));
+    });
+    assert_eq!(total, "abc\nxyz".len());
+}
+
+#[test]
 fn claimed_lengths_do_not_size_allocations() {
     // JSON text read as JSONB: `[` is an object header claiming about 457
     // million entries, which used to reserve 7.3 GB before reading any of them
