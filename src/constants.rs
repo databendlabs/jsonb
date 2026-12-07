@@ -44,12 +44,14 @@ pub(crate) const MAX_JSON_PATH_ITEMS: usize = 1_000_000;
 /// document size, so any single value can be copied at least once.
 pub(crate) const MAX_JSON_PATH_EXTRA_COPY_BYTES: usize = 32 * 1024 * 1024;
 
-/// Returns the nesting depth after entering one more array or object.
+/// Returns the depth after entering an array or object within `depth` enclosing containers.
+///
+/// Pass zero before entering a top-level container. Scalars do not add a level.
 ///
 /// # Errors
 ///
-/// Returns `Error::RecursionLimitExceeded` if the new depth would exceed
-/// [`MAX_NESTING_DEPTH`].
+/// Returns [`crate::Error::RecursionLimitExceeded`] if the new depth would
+/// exceed the limit of 512 containers.
 #[inline]
 pub(crate) fn enter_container(depth: usize) -> crate::error::Result<usize> {
     if depth >= MAX_NESTING_DEPTH {

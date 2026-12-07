@@ -24,3 +24,5 @@ mod malformed;
 mod number;
 mod parser;
 mod util;
+#[cfg(feature = "databend")]
+mod write_jsonb;

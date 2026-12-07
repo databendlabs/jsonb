@@ -120,6 +120,10 @@ pub enum Error {
     /// plus the document size times the path size, for example through
     /// chained `.**` steps, or copied more than 32 MiB beyond the document.
     JsonPathTooComplex,
+    /// A `ValueWriter` callback finished without writing a value, or wrote a
+    /// second value to the same writer. This is a bug in the calling code,
+    /// not invalid data.
+    InvalidWriterUsage,
 
     Message(String),
     Syntax(ParseErrorCode, usize),
