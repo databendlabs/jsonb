@@ -176,9 +176,37 @@ impl OwnedJsonb {
             // An estimate for decoded numbers and extension values.
             _ => 10,
         };
-        let mut writer = ContainerWriter::scalar(payload_len);
-        writer.push_item(item)?;
-        Ok(writer.finish())
+        // A scalar header and one `JEntry` precede the payload.
+        let mut buf = Vec::with_capacity(8 + payload_len);
+        item.append_jsonb_to(&mut buf)?;
+        Ok(OwnedJsonb::new(buf))
+    }
+}
+
+impl JsonbItem<'_> {
+    /// Appends this item to `out` as a JSONB value of its own: an array or
+    /// object as is, and a scalar under a scalar header.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a decoded number or extension value cannot be
+    /// encoded. `out` is then unchanged.
+    pub(crate) fn append_jsonb_to(self, out: &mut Vec<u8>) -> Result<()> {
+        match self {
+            JsonbItem::Raw(raw_jsonb) => out.extend_from_slice(raw_jsonb.data),
+            JsonbItem::Owned(owned_jsonb) => out.extend_from_slice(owned_jsonb.as_ref()),
+            item => {
+                let start = out.len();
+                let mut writer = ContainerWriter::append_scalar(std::mem::take(out));
+                let result = writer.push_item(item);
+                *out = writer.buf;
+                if result.is_err() {
+                    out.truncate(start);
+                }
+                result?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -204,18 +232,23 @@ impl ContainerWriter {
         } else {
             len
         };
-        Ok(Self::with_header(header, jentries, 0))
+        Ok(Self::with_header(header, jentries))
     }
 
-    /// Starts a scalar, a single `JEntry` under the scalar header, with room
-    /// for `payload_len` payload bytes.
-    fn scalar(payload_len: usize) -> Self {
-        Self::with_header(SCALAR_CONTAINER_TAG, 1, payload_len)
+    /// Starts a scalar at the end of `buf`: the scalar header and one `JEntry`.
+    fn append_scalar(mut buf: Vec<u8>) -> Self {
+        let start = buf.len();
+        buf.extend_from_slice(&SCALAR_CONTAINER_TAG.to_be_bytes());
+        buf.extend_from_slice(&[0; 4]);
+        Self {
+            buf,
+            jentry_index: start + 4,
+        }
     }
 
-    fn with_header(header: u32, jentries: usize, payload_len: usize) -> Self {
+    fn with_header(header: u32, jentries: usize) -> Self {
         let jentries_end = 4 + 4 * jentries;
-        let mut buf = Vec::with_capacity(jentries_end + payload_len);
+        let mut buf = Vec::with_capacity(jentries_end);
         buf.extend_from_slice(&header.to_be_bytes());
         buf.resize(jentries_end, 0);
         Self {

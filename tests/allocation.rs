@@ -158,6 +158,30 @@ fn streaming_writer_needs_no_intermediate_allocations() {
 }
 
 #[test]
+fn appending_lookups_need_no_allocations() {
+    use jsonb::keypath::KeyPath;
+
+    let doc = parse_owned_jsonb(br#"{"a":{"b":"x","c":[1,2]}}"#).unwrap();
+    let raw = doc.as_raw();
+    let path = parse_json_path(b"$.a.b").unwrap();
+    let keypath = [
+        KeyPath::Name("a".into()),
+        KeyPath::Name("c".into()),
+        KeyPath::Index(-1),
+    ];
+    let mut out = Vec::with_capacity(4096);
+    let total = total_allocation(|| {
+        for _ in 0..10 {
+            assert_eq!(raw.select_value_by_path_to(&path, &mut out), Ok(true));
+            assert_eq!(raw.get_by_name_to("a", false, &mut out), Ok(true));
+            assert_eq!(raw.get_by_keypath_to(keypath.iter(), &mut out), Ok(true));
+        }
+    });
+    assert!(!out.is_empty());
+    assert_eq!(total, 0, "allocated {total} bytes");
+}
+
+#[test]
 fn oversized_binary_values_fail_before_copying() {
     // A binary payload is a type byte and the bytes, so `2^28 - 1` bytes need
     // a 2^28-byte payload, one more than the length field holds. The encoder
