@@ -32,10 +32,6 @@ pub(crate) struct ArrayBuilder<'a> {
 }
 
 impl<'a> ArrayBuilder<'a> {
-    pub(crate) fn new() -> Self {
-        Self { items: Vec::new() }
-    }
-
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             items: Vec::with_capacity(capacity),
@@ -55,7 +51,8 @@ impl<'a> ArrayBuilder<'a> {
     }
 
     pub(crate) fn build(self) -> Result<OwnedJsonb> {
-        let mut writer = ContainerWriter::new(ARRAY_CONTAINER_TAG, self.items.len())?;
+        let payload = payload_len(self.items.iter());
+        let mut writer = ContainerWriter::new(ARRAY_CONTAINER_TAG, self.items.len(), payload)?;
         for item in self.items {
             writer.push_item(item)?;
         }
@@ -135,7 +132,9 @@ impl<'a> ObjectBuilder<'a> {
     }
 
     pub(crate) fn build(self) -> Result<OwnedJsonb> {
-        let mut writer = ContainerWriter::new(OBJECT_CONTAINER_TAG, self.entries.len())?;
+        let payload = payload_len(self.entries.values())
+            .saturating_add(self.entries.keys().map(|key| key.len()).sum());
+        let mut writer = ContainerWriter::new(OBJECT_CONTAINER_TAG, self.entries.len(), payload)?;
         for key in self.entries.keys() {
             writer.push_key(key)?;
         }
@@ -152,7 +151,9 @@ impl<'a> ObjectBuilder<'a> {
         if entries.windows(2).any(|entry| entry[0].0 == entry[1].0) {
             return Err(Error::ObjectDuplicateKey);
         }
-        let mut writer = ContainerWriter::new(OBJECT_CONTAINER_TAG, entries.len())?;
+        let payload = payload_len(entries.iter().map(|(_, item)| item))
+            .saturating_add(entries.iter().map(|(key, _)| key.len()).sum());
+        let mut writer = ContainerWriter::new(OBJECT_CONTAINER_TAG, entries.len(), payload)?;
         for (key, _) in &entries {
             writer.push_key(key)?;
         }
@@ -169,12 +170,7 @@ impl OwnedJsonb {
         let payload_len = match item {
             JsonbItem::Raw(raw_jsonb) => return Ok(raw_jsonb.to_owned()),
             JsonbItem::Owned(owned_jsonb) => return Ok(owned_jsonb),
-            JsonbItem::Null | JsonbItem::Boolean(_) => 0,
-            JsonbItem::Number(NumberItem::Raw(data)) => data.len(),
-            JsonbItem::String(ref s) => s.len(),
-            JsonbItem::Extension(ExtensionItem::Raw(data)) => data.len(),
-            // An estimate for decoded numbers and extension values.
-            _ => 10,
+            ref item => item.payload_len_hint(),
         };
         // A scalar header and one `JEntry` precede the payload.
         let mut buf = Vec::with_capacity(8 + payload_len);
@@ -184,6 +180,22 @@ impl OwnedJsonb {
 }
 
 impl JsonbItem<'_> {
+    /// The payload bytes this item takes as a member of a container: exact
+    /// for raw and owned values, strings and undecoded numbers and extension
+    /// values, and an estimate for decoded ones.
+    #[inline]
+    fn payload_len_hint(&self) -> usize {
+        match self {
+            JsonbItem::Null | JsonbItem::Boolean(_) => 0,
+            JsonbItem::Number(NumberItem::Raw(data)) => data.len(),
+            JsonbItem::String(s) => s.len(),
+            JsonbItem::Extension(ExtensionItem::Raw(data)) => data.len(),
+            JsonbItem::Raw(raw_jsonb) => raw_member_len(raw_jsonb.data),
+            JsonbItem::Owned(owned_jsonb) => raw_member_len(owned_jsonb.as_ref()),
+            JsonbItem::Number(_) | JsonbItem::Extension(_) => 10,
+        }
+    }
+
     /// Appends this item to `out` as a JSONB value of its own: an array or
     /// object as is, and a scalar under a scalar header.
     ///
@@ -210,6 +222,24 @@ impl JsonbItem<'_> {
     }
 }
 
+/// The payload bytes JSONB `data` takes as a member: a container as it is,
+/// and a scalar without its scalar header and `JEntry`.
+#[inline]
+fn raw_member_len(data: &[u8]) -> usize {
+    match data.first_chunk::<4>() {
+        Some(header) if u32::from_be_bytes(*header) == SCALAR_CONTAINER_TAG => {
+            data.len().saturating_sub(8)
+        }
+        _ => data.len(),
+    }
+}
+
+/// The payload bytes of `items` as members of a container, see
+/// [`JsonbItem::payload_len_hint`].
+fn payload_len<'b, 'a: 'b>(items: impl Iterator<Item = &'b JsonbItem<'a>>) -> usize {
+    items.fold(0, |len, item| len.saturating_add(item.payload_len_hint()))
+}
+
 /// Writes JSONB: a header, the `JEntries`, then their payloads. Each member
 /// fills the next reserved `JEntry` and appends its payload.
 struct ContainerWriter {
@@ -219,20 +249,29 @@ struct ContainerWriter {
 }
 
 impl ContainerWriter {
-    /// Starts an array or object of `len` members. An object has a key and a
-    /// value `JEntry` for each member.
+    /// Starts an array or object of `len` members, with room for `payload`
+    /// payload bytes after the header and `JEntries`, so a container whose
+    /// payload is known is written in a single allocation. An object has a
+    /// key and a value `JEntry` for each member.
     ///
     /// # Errors
     ///
     /// Returns `Error::ValueTooLarge` if `len` does not fit the header.
-    fn new(container_tag: u32, len: usize) -> Result<Self> {
+    fn new(container_tag: u32, len: usize, payload: usize) -> Result<Self> {
         let header = encode_container_header(container_tag, len)?;
         let jentries = if container_tag == OBJECT_CONTAINER_TAG {
             2 * len
         } else {
             len
         };
-        Ok(Self::with_header(header, jentries))
+        let jentries_end = 4 + 4 * jentries;
+        let mut buf = Vec::with_capacity(jentries_end.saturating_add(payload));
+        buf.extend_from_slice(&header.to_be_bytes());
+        buf.resize(jentries_end, 0);
+        Ok(Self {
+            buf,
+            jentry_index: 4,
+        })
     }
 
     /// Starts a scalar at the end of `buf`: the scalar header and one `JEntry`.
@@ -243,17 +282,6 @@ impl ContainerWriter {
         Self {
             buf,
             jentry_index: start + 4,
-        }
-    }
-
-    fn with_header(header: u32, jentries: usize) -> Self {
-        let jentries_end = 4 + 4 * jentries;
-        let mut buf = Vec::with_capacity(jentries_end);
-        buf.extend_from_slice(&header.to_be_bytes());
-        buf.resize(jentries_end, 0);
-        Self {
-            buf,
-            jentry_index: 4,
         }
     }
 
