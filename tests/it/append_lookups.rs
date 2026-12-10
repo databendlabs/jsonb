@@ -167,3 +167,196 @@ fn field_paths_select_what_the_selector_selects() {
         }
     }
 }
+
+/// The bytes of a container: a header word, then `JEntry` words, then payload.
+fn container(words: &[u32], payload: &[u8]) -> Vec<u8> {
+    let mut data: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+    data.extend_from_slice(payload);
+    data
+}
+
+/// `levels` arrays nested in each other.
+fn nested_arrays(levels: usize) -> Vec<u8> {
+    let mut data = container(&[0x8000_0000], &[]);
+    for _ in 1..levels {
+        data = container(&[0x8000_0001, 0x5000_0000 | data.len() as u32], &data);
+    }
+    data
+}
+
+fn member_docs() -> Vec<Vec<u8>> {
+    let texts = [
+        r#"[[1,[2]],{"a":[]},"s",1.5,-7,null,true,false,123456789012345678901234567890,"","é"]"#,
+        r#"{"z":{"y":1},"a":[null],"m":"s","":0,"é":false}"#,
+        r#"[{}]"#,
+        r#"{"a":{}}"#,
+        "null",
+        "1",
+    ];
+    let mut docs = docs();
+    docs.extend(
+        texts
+            .iter()
+            .map(|text| jsonb::parse_owned_jsonb(text.as_bytes()).unwrap().to_vec()),
+    );
+    docs
+}
+
+/// Runs `array_values_to` after a prefix, returning its result, the appended
+/// bytes and the ends of `out` passed to the callback.
+fn array_values_to(raw: RawJsonb<'_>) -> (Result<Option<usize>, Error>, Vec<u8>, Vec<usize>) {
+    let mut out = b"prefix".to_vec();
+    let mut ends = Vec::new();
+    let result = raw.array_values_to(&mut out, |end| ends.push(end));
+    (result, out, ends)
+}
+
+/// Like `array_values_to`, for `object_each_to`, with the key of each end.
+type EachTo = (Result<Option<usize>, Error>, Vec<u8>, Vec<(String, usize)>);
+fn object_each_to(raw: RawJsonb<'_>) -> EachTo {
+    let mut out = b"prefix".to_vec();
+    let mut ends = Vec::new();
+    let result = raw.object_each_to(&mut out, |key, end| ends.push((key.to_string(), end)));
+    (result, out, ends)
+}
+
+/// The values between consecutive ends, after the 6-byte prefix.
+fn split(out: &[u8], ends: impl Iterator<Item = usize>) -> Vec<&[u8]> {
+    let mut start = 6;
+    ends.map(|end| {
+        let value = &out[start..end];
+        start = end;
+        value
+    })
+    .collect()
+}
+
+#[test]
+fn members_append_the_bytes_of_the_returned_values() {
+    for doc in member_docs() {
+        let raw = RawJsonb::new(&doc);
+        let what = format!("{doc:x?}");
+
+        let (result, out, ends) = array_values_to(raw);
+        match raw.array_values() {
+            Ok(Some(values)) => {
+                assert_eq!(result, Ok(Some(values.len())), "{what}");
+                assert_eq!(&out[..6], b"prefix", "{what}");
+                assert_eq!(ends.last().copied().unwrap_or(6), out.len(), "{what}");
+                let expected: Vec<&[u8]> = values.iter().map(|v| v.as_ref()).collect();
+                assert_eq!(split(&out, ends.into_iter()), expected, "{what}");
+            }
+            Ok(None) => {
+                assert_eq!(
+                    (result, &out[..], ends),
+                    (Ok(None), &b"prefix"[..], vec![]),
+                    "{what}"
+                );
+            }
+            Err(err) => {
+                assert_eq!(
+                    (result, &out[..], ends),
+                    (Err(err), &b"prefix"[..], vec![]),
+                    "{what}"
+                );
+            }
+        }
+
+        let (result, out, ends) = object_each_to(raw);
+        match raw.object_each() {
+            Ok(Some(entries)) => {
+                assert_eq!(result, Ok(Some(entries.len())), "{what}");
+                assert_eq!(&out[..6], b"prefix", "{what}");
+                assert_eq!(ends.last().map_or(6, |(_, end)| *end), out.len(), "{what}");
+                let keys: Vec<&str> = ends.iter().map(|(key, _)| key.as_str()).collect();
+                let values = split(&out, ends.iter().map(|(_, end)| *end));
+                let expected_keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+                let expected: Vec<&[u8]> = entries.iter().map(|(_, v)| v.as_ref()).collect();
+                assert_eq!((keys, values), (expected_keys, expected), "{what}");
+            }
+            Ok(None) => {
+                assert_eq!(
+                    (result, &out[..], ends),
+                    (Ok(None), &b"prefix"[..], vec![]),
+                    "{what}"
+                );
+            }
+            Err(err) => {
+                assert_eq!(
+                    (result, &out[..], ends),
+                    (Err(err), &b"prefix"[..], vec![]),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn members_are_checked_before_any_is_appended() {
+    // The second member is invalid in each document, so the first one would be
+    // appended if members were checked one at a time.
+    let bad_string = container(&[0x8000_0002, 0x0000_0000, 0x1000_0001], &[0xFF]);
+    let bad_nested = container(&[0x8000_0002, 0x0000_0000, 0x5000_0004], &[0xFF; 4]);
+    let bad_key = container(
+        &[
+            0x4000_0002,
+            0x1000_0001,
+            0x1000_0001,
+            0x0000_0000,
+            0x0000_0000,
+        ],
+        &[b'a', 0xFF],
+    );
+    let bad_value = container(
+        &[
+            0x4000_0002,
+            0x1000_0001,
+            0x1000_0001,
+            0x0000_0000,
+            0x5000_0004,
+        ],
+        &[b'a', b'b', 0xFF, 0xFF, 0xFF, 0xFF],
+    );
+    // The allocating versions copy nested containers unchecked.
+    assert!(RawJsonb::new(&bad_nested).array_values().is_ok());
+    assert!(RawJsonb::new(&bad_value).object_each().is_ok());
+    assert!(RawJsonb::new(&bad_string).array_values().is_err());
+    assert!(RawJsonb::new(&bad_key).object_each().is_err());
+
+    for doc in [&bad_string, &bad_nested] {
+        let (result, out, ends) = array_values_to(RawJsonb::new(doc));
+        assert!(result.is_err(), "{doc:x?}");
+        assert_eq!((&out[..], ends), (&b"prefix"[..], vec![]), "{doc:x?}");
+    }
+    for doc in [&bad_key, &bad_value] {
+        let (result, out, ends) = object_each_to(RawJsonb::new(doc));
+        assert!(result.is_err(), "{doc:x?}");
+        assert_eq!((&out[..], ends), (&b"prefix"[..], vec![]), "{doc:x?}");
+    }
+}
+
+#[test]
+fn members_share_the_nesting_limit_of_raw() {
+    for (levels, ok) in [(512, true), (513, false)] {
+        let doc = nested_arrays(levels);
+        let raw = RawJsonb::new(&doc);
+        let embedded = jsonb::write_jsonb_to(&mut Vec::new(), |w| w.raw(raw));
+        assert_eq!(embedded.is_ok(), ok, "raw() with {levels} levels");
+        let (result, out, ends) = array_values_to(raw);
+        if ok {
+            assert_eq!(result, Ok(Some(1)), "{levels} levels");
+        } else {
+            assert_eq!(
+                result,
+                Err(Error::RecursionLimitExceeded),
+                "{levels} levels"
+            );
+            assert_eq!(
+                (&out[..], ends),
+                (&b"prefix"[..], vec![]),
+                "{levels} levels"
+            );
+        }
+    }
+}

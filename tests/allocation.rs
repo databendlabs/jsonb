@@ -182,6 +182,29 @@ fn appending_lookups_need_no_allocations() {
 }
 
 #[test]
+fn appending_members_needs_no_allocations() {
+    let array = parse_owned_jsonb(br#"[1,"x",[true],{"a":null}]"#).unwrap();
+    let object = parse_owned_jsonb(br#"{"a":1,"b":"x","c":[true]}"#).unwrap();
+    let mut out = Vec::with_capacity(4096);
+    let mut ends = Vec::with_capacity(256);
+    let total = total_allocation(|| {
+        for _ in 0..10 {
+            let len = array
+                .as_raw()
+                .array_values_to(&mut out, |end| ends.push(end));
+            assert_eq!(len, Ok(Some(4)));
+            let len = object.as_raw().object_each_to(&mut out, |key, end| {
+                assert!(!key.is_empty());
+                ends.push(end);
+            });
+            assert_eq!(len, Ok(Some(3)));
+        }
+    });
+    assert_eq!(ends.len(), 70);
+    assert_eq!(total, 0, "allocated {total} bytes");
+}
+
+#[test]
 fn oversized_binary_values_fail_before_copying() {
     // A binary payload is a type byte and the bytes, so `2^28 - 1` bytes need
     // a 2^28-byte payload, one more than the length field holds. The encoder
