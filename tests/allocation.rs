@@ -32,6 +32,7 @@ thread_local! {
     // allocations. Constant-initialized cells never allocate themselves.
     static LARGEST: Cell<usize> = const { Cell::new(0) };
     static TOTAL: Cell<usize> = const { Cell::new(0) };
+    static COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: forwards every call to `System` unchanged; it only records sizes.
@@ -40,6 +41,7 @@ unsafe impl GlobalAlloc for RecordSizes {
         let size = layout.size();
         LARGEST.with(|largest| largest.set(largest.get().max(size)));
         TOTAL.with(|total| total.set(total.get() + size));
+        COUNT.with(|count| count.set(count.get() + 1));
         // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract.
         unsafe { System.alloc(layout) }
     }
@@ -58,6 +60,14 @@ fn largest_allocation(f: impl FnOnce()) -> usize {
     LARGEST.with(|largest| largest.set(0));
     f();
     LARGEST.with(Cell::get)
+}
+
+/// Runs `f` and returns how many allocations it made. A reallocation counts
+/// as one, as `GlobalAlloc::realloc` allocates through `alloc`.
+fn allocation_count(f: impl FnOnce()) -> usize {
+    COUNT.with(|count| count.set(0));
+    f();
+    COUNT.with(Cell::get)
 }
 
 /// Runs `f` and returns the total size of the allocations it made.
@@ -123,6 +133,123 @@ fn json_path_comparisons_do_not_copy_literals() {
         assert_eq!(selected, Some(Ok(0)));
         assert!(total < 1024 * 1024, "allocated {total} bytes");
     }
+}
+
+#[test]
+#[cfg(feature = "databend")]
+fn streaming_writer_needs_no_intermediate_allocations() {
+    let raw = parse_owned_jsonb(br#"[{"id":7},"nested"]"#).unwrap();
+    let template =
+        ObjectTemplate::try_new(["id", "members"].into_iter(), DuplicateKeyPolicy::Reject).unwrap();
+    let mut out = Vec::with_capacity(192 * 1000);
+    let total = total_allocation(|| {
+        for id in 0..1000 {
+            write_jsonb_to(&mut out, |row| {
+                row.object_with_template(&template, |i, field| {
+                    if i == 0 {
+                        field.number(Number::UInt64(id))
+                    } else {
+                        field.array(2, |j, member| match j {
+                            0 => member.raw(raw.as_raw()),
+                            _ => member.object_from_sorted_keys(
+                                ["a", "a", "b"].into_iter(),
+                                DuplicateKeyPolicy::KeepLast,
+                                |k, value| value.uint64(k as u64),
+                            ),
+                        })
+                    }
+                })
+            })
+            .unwrap();
+        }
+    });
+    assert!(!out.is_empty());
+    assert_eq!(total, 0, "allocated {total} bytes");
+}
+
+#[test]
+fn appending_lookups_need_no_allocations() {
+    use jsonb::keypath::KeyPath;
+
+    let doc = parse_owned_jsonb(br#"{"a":{"b":"x","c":[1,2]}}"#).unwrap();
+    let raw = doc.as_raw();
+    let path = parse_json_path(b"$.a.b").unwrap();
+    let keypath = [
+        KeyPath::Name("a".into()),
+        KeyPath::Name("c".into()),
+        KeyPath::Index(-1),
+    ];
+    let mut out = Vec::with_capacity(4096);
+    let total = total_allocation(|| {
+        for _ in 0..10 {
+            assert_eq!(raw.select_value_by_path_to(&path, &mut out), Ok(true));
+            assert_eq!(raw.get_by_name_to("a", false, &mut out), Ok(true));
+            assert_eq!(raw.get_by_keypath_to(keypath.iter(), &mut out), Ok(true));
+        }
+    });
+    assert!(!out.is_empty());
+    assert_eq!(total, 0, "allocated {total} bytes");
+}
+
+#[test]
+fn appending_members_needs_no_allocations() {
+    let array = parse_owned_jsonb(br#"[1,"x",[true],{"a":null}]"#).unwrap();
+    let object = parse_owned_jsonb(br#"{"a":1,"b":"x","c":[true]}"#).unwrap();
+    let mut out = Vec::with_capacity(4096);
+    let mut ends = Vec::with_capacity(256);
+    let total = total_allocation(|| {
+        for _ in 0..10 {
+            let len = array
+                .as_raw()
+                .array_values_to(&mut out, |end| ends.push(end));
+            assert_eq!(len, Ok(Some(4)));
+            let len = object.as_raw().object_each_to(&mut out, |key, end| {
+                assert!(!key.is_empty());
+                ends.push(end);
+            });
+            assert_eq!(len, Ok(Some(3)));
+        }
+    });
+    assert_eq!(ends.len(), 70);
+    assert_eq!(total, 0, "allocated {total} bytes");
+}
+
+#[test]
+fn built_containers_are_allocated_once() {
+    // Strings long enough that the output is the largest allocation, larger
+    // than the collected members.
+    let values: Vec<OwnedJsonb> = (0..1000)
+        .map(|i| format!("\"{i:0>100}\"").parse().unwrap())
+        .collect();
+    let keys: Vec<String> = (0..values.len()).map(|i| format!("key_{i:04}")).collect();
+
+    let mut array = OwnedJsonb::new(Vec::new());
+    let count = allocation_count(|| {
+        let largest = largest_allocation(|| {
+            array = OwnedJsonb::build_array(values.iter().map(|v| v.as_raw())).unwrap();
+        });
+        // The output was never regrown: its one buffer is exactly its size.
+        assert_eq!(largest, array.len());
+    });
+    // The collected members, and the output.
+    assert_eq!(count, 2);
+    assert_eq!(array.as_raw().array_length(), Ok(Some(values.len())));
+
+    let mut object = OwnedJsonb::new(Vec::new());
+    let largest = largest_allocation(|| {
+        object = OwnedJsonb::build_object(
+            keys.iter()
+                .zip(&values)
+                .map(|(k, v)| (k.as_str(), v.as_raw())),
+        )
+        .unwrap();
+    });
+    assert_eq!(largest, object.len());
+    let value = object.as_raw().get_by_name("key_0999", false).unwrap();
+    assert_eq!(
+        value.map(|v| v.to_vec()),
+        Some(values[999].as_ref().to_vec())
+    );
 }
 
 #[test]

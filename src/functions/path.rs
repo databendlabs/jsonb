@@ -28,6 +28,7 @@ use crate::core::ObjectIterator;
 use crate::core::ObjectKeyIterator;
 use crate::error::*;
 use crate::jsonpath::JsonPath;
+use crate::jsonpath::Path;
 use crate::jsonpath::Selector;
 use crate::keypath::KeyPath;
 use crate::keypath::KeyPaths;
@@ -80,13 +81,37 @@ impl RawJsonb<'_> {
     /// assert!(element.is_none()); // Not an array
     /// ```
     pub fn get_by_index(&self, index: usize) -> Result<Option<OwnedJsonb>> {
-        let array_iter_opt = ArrayIterator::new(*self)?;
-        if let Some(array_iter) = array_iter_opt {
-            if let Some(item) = array_iter.get(index)? {
-                return Ok(Some(OwnedJsonb::from_item(item)?));
-            }
-        }
-        Ok(None)
+        self.index_item(index)?
+            .map(OwnedJsonb::from_item)
+            .transpose()
+    }
+
+    /// Appends the element at `index` of a JSONB array to `out`, as a JSONB
+    /// value of its own.
+    ///
+    /// This is [`RawJsonb::get_by_index`] writing into a caller's buffer, such
+    /// as the data of a column builder, instead of allocating a new value.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(true)` - The element was appended.
+    /// * `Ok(false)` - The input is not an array, or `index` is out of bounds. `out` is unchanged.
+    /// * `Err(Error)` - The JSONB data is invalid. `out` is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use jsonb::OwnedJsonb;
+    /// use jsonb::RawJsonb;
+    ///
+    /// let arr_jsonb = r#"[1, {"a": 1}]"#.parse::<OwnedJsonb>().unwrap();
+    /// let mut out = Vec::new();
+    /// assert!(arr_jsonb.as_raw().get_by_index_to(1, &mut out).unwrap());
+    /// assert_eq!(RawJsonb::new(&out).to_string(), r#"{"a":1}"#);
+    /// assert!(!arr_jsonb.as_raw().get_by_index_to(2, &mut out).unwrap());
+    /// ```
+    pub fn get_by_index_to(&self, index: usize, out: &mut Vec<u8>) -> Result<bool> {
+        append_found(self.index_item(index)?, out)
     }
 
     /// Gets the value associated with a given key in a JSONB object.
@@ -139,22 +164,37 @@ impl RawJsonb<'_> {
     /// assert!(value.is_none()); // Not an object
     /// ```
     pub fn get_by_name(&self, name: &str, ignore_case: bool) -> Result<Option<OwnedJsonb>> {
-        let key_name = Cow::Borrowed(name);
-        if let Some(val_item) =
-            self.get_object_value_by_key_name(&key_name, |name, key| key.eq(name))?
-        {
-            let value = OwnedJsonb::from_item(val_item)?;
-            return Ok(Some(value));
-        }
-        if ignore_case {
-            if let Some(val_item) = self.get_object_value_by_key_name(&key_name, |name, key| {
-                key.eq_ignore_ascii_case(name)
-            })? {
-                let value = OwnedJsonb::from_item(val_item)?;
-                return Ok(Some(value));
-            }
-        }
-        Ok(None)
+        self.name_item(name, ignore_case)?
+            .map(OwnedJsonb::from_item)
+            .transpose()
+    }
+
+    /// Appends the value of key `name` in a JSONB object to `out`, as a JSONB
+    /// value of its own.
+    ///
+    /// This is [`RawJsonb::get_by_name`] writing into a caller's buffer, such
+    /// as the data of a column builder, instead of allocating a new value.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(true)` - The value was appended.
+    /// * `Ok(false)` - The input is not an object, or has no such key. `out` is unchanged.
+    /// * `Err(Error)` - The JSONB data is invalid. `out` is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use jsonb::OwnedJsonb;
+    /// use jsonb::RawJsonb;
+    ///
+    /// let obj_jsonb = r#"{"a": 1, "b": [true]}"#.parse::<OwnedJsonb>().unwrap();
+    /// let mut out = Vec::new();
+    /// assert!(obj_jsonb.as_raw().get_by_name_to("B", true, &mut out).unwrap());
+    /// assert_eq!(RawJsonb::new(&out).to_string(), "[true]");
+    /// assert!(!obj_jsonb.as_raw().get_by_name_to("c", false, &mut out).unwrap());
+    /// ```
+    pub fn get_by_name_to(&self, name: &str, ignore_case: bool, out: &mut Vec<u8>) -> Result<bool> {
+        append_found(self.name_item(name, ignore_case)?, out)
     }
 
     /// Gets the value at the specified key path in a JSONB value.
@@ -226,54 +266,40 @@ impl RawJsonb<'_> {
         &self,
         keypaths: I,
     ) -> Result<Option<OwnedJsonb>> {
-        let mut current_item = JsonbItem::Raw(*self);
-        for path in keypaths {
-            let Some(current) = current_item.as_raw_jsonb() else {
-                return Ok(None);
-            };
-            let jsonb_item_type = current.jsonb_item_type()?;
-            match jsonb_item_type {
-                JsonbItemType::Array(_) => {
-                    if let KeyPath::Index(index) = path {
-                        let array_iter_opt = ArrayIterator::new(current)?;
-                        if let Some(array_iter) = array_iter_opt {
-                            let length = array_iter.len() as i32;
-                            if *index > length || length + *index < 0 {
-                                return Ok(None);
-                            }
-                            let index = if *index >= 0 {
-                                *index as usize
-                            } else {
-                                (length + *index) as usize
-                            };
-                            if let Some(item) = array_iter.get(index)? {
-                                current_item = item;
-                                continue;
-                            }
-                        }
-                    }
-                    return Ok(None);
-                }
-                JsonbItemType::Object(_) => {
-                    let name: Cow<'a, str> = match path {
-                        KeyPath::Index(index) => Cow::Owned(index.to_string()),
-                        KeyPath::Name(name) | KeyPath::QuotedName(name) => Cow::Borrowed(name),
-                    };
-                    if let Some(val_item) =
-                        current.get_object_value_by_key_name(&name, |name, key| key.eq(name))?
-                    {
-                        current_item = val_item;
-                    } else {
-                        return Ok(None);
-                    }
-                }
-                _ => {
-                    return Ok(None);
-                }
-            }
-        }
-        let value = OwnedJsonb::from_item(current_item)?;
-        Ok(Some(value))
+        self.keypath_item(keypaths)?
+            .map(OwnedJsonb::from_item)
+            .transpose()
+    }
+
+    /// Appends the value at a key path to `out`, as a JSONB value of its own.
+    ///
+    /// This is [`RawJsonb::get_by_keypath`] writing into a caller's buffer,
+    /// such as the data of a column builder, instead of allocating a new value.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(true)` - The value was appended.
+    /// * `Ok(false)` - The key path leads to no value. `out` is unchanged.
+    /// * `Err(Error)` - The JSONB data is invalid. `out` is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use std::borrow::Cow;
+    /// use jsonb::{keypath::KeyPath, OwnedJsonb, RawJsonb};
+    ///
+    /// let jsonb_value = r#"{"a": {"b": [1, 2, 3]}}"#.parse::<OwnedJsonb>().unwrap();
+    /// let path = [KeyPath::Name(Cow::Borrowed("a")), KeyPath::Name(Cow::Borrowed("b")), KeyPath::Index(-1)];
+    /// let mut out = Vec::new();
+    /// assert!(jsonb_value.as_raw().get_by_keypath_to(path.iter(), &mut out).unwrap());
+    /// assert_eq!(RawJsonb::new(&out).to_string(), "3");
+    /// ```
+    pub fn get_by_keypath_to<'a, I: Iterator<Item = &'a KeyPath<'a>>>(
+        &self,
+        keypaths: I,
+        out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        append_found(self.keypath_item(keypaths)?, out)
     }
 
     /// Selects elements from the `RawJsonb` by the given `JsonPath`.
@@ -379,6 +405,10 @@ impl RawJsonb<'_> {
         &self,
         json_path: &'a JsonPath<'a>,
     ) -> Result<Option<OwnedJsonb>> {
+        // A chain of object fields selects at most one value.
+        if let Some(found) = self.field_chain_item(json_path) {
+            return found?.map(OwnedJsonb::from_item).transpose();
+        }
         let mut selector = Selector::new(*self);
         selector.select_first(json_path)
     }
@@ -425,8 +455,60 @@ impl RawJsonb<'_> {
         &self,
         json_path: &'a JsonPath<'a>,
     ) -> Result<Option<OwnedJsonb>> {
+        if let Some(found) = self.field_chain_item(json_path) {
+            return found?.map(OwnedJsonb::from_item).transpose();
+        }
         let mut selector = Selector::new(*self);
         selector.select_value(json_path)
+    }
+
+    /// Appends the value selected by a `JsonPath` to `out`, as a JSONB value
+    /// of its own: the single match, or an array of all matches.
+    ///
+    /// This is [`RawJsonb::select_value_by_path`] writing into a caller's
+    /// buffer, such as the data of a column builder. A path of object fields
+    /// only, like `$.a.b` or `a:b`, is looked up directly without allocating.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(true)` - The selected value was appended.
+    /// * `Ok(false)` - The path matches no value. `out` is unchanged.
+    /// * `Err(Error)` - The JSONB data is invalid, or the path cannot be evaluated. `out` is unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use jsonb::jsonpath::parse_json_path;
+    /// use jsonb::OwnedJsonb;
+    /// use jsonb::RawJsonb;
+    ///
+    /// let jsonb_value = r#"{"a": [{"b": 1}, {"b": 2}], "c": {"d": "x"}}"#.parse::<OwnedJsonb>().unwrap();
+    /// let raw_jsonb = jsonb_value.as_raw();
+    ///
+    /// let mut out = Vec::new();
+    /// let path = parse_json_path("$.c.d".as_bytes()).unwrap();
+    /// assert!(raw_jsonb.select_value_by_path_to(&path, &mut out).unwrap());
+    /// assert_eq!(RawJsonb::new(&out).to_string(), r#""x""#);
+    ///
+    /// out.clear();
+    /// let path = parse_json_path("$.a[*].b".as_bytes()).unwrap();
+    /// assert!(raw_jsonb.select_value_by_path_to(&path, &mut out).unwrap());
+    /// assert_eq!(RawJsonb::new(&out).to_string(), "[1,2]");
+    /// ```
+    pub fn select_value_by_path_to<'a>(
+        &self,
+        json_path: &'a JsonPath<'a>,
+        out: &mut Vec<u8>,
+    ) -> Result<bool> {
+        if let Some(found) = self.field_chain_item(json_path) {
+            return append_found(found?, out);
+        }
+        let mut selector = Selector::new(*self);
+        let Some(value) = selector.select_value(json_path)? else {
+            return Ok(false);
+        };
+        out.extend_from_slice(value.as_ref());
+        Ok(true)
     }
 
     /// Checks if a JSON path exists within the JSONB value.
@@ -1367,5 +1449,130 @@ impl RawJsonb<'_> {
             Ok(())
         })?;
         Ok(result)
+    }
+}
+
+/// Lookups shared by the methods that return a new value and those that
+/// append to a caller's buffer.
+impl<'a> RawJsonb<'a> {
+    fn index_item(&self, index: usize) -> Result<Option<JsonbItem<'a>>> {
+        match ArrayIterator::new(*self)? {
+            Some(array_iter) => array_iter.get(index),
+            None => Ok(None),
+        }
+    }
+
+    fn name_item(&self, name: &str, ignore_case: bool) -> Result<Option<JsonbItem<'a>>> {
+        if let Some(item) = self.get_object_value_by_key_name(name, |name, key| key.eq(name))? {
+            return Ok(Some(item));
+        }
+        if ignore_case {
+            return self
+                .get_object_value_by_key_name(name, |name, key| key.eq_ignore_ascii_case(name));
+        }
+        Ok(None)
+    }
+
+    fn keypath_item<'k>(
+        &self,
+        keypaths: impl Iterator<Item = &'k KeyPath<'k>>,
+    ) -> Result<Option<JsonbItem<'a>>> {
+        let mut current_item = JsonbItem::Raw(*self);
+        for path in keypaths {
+            let Some(current) = current_item.as_raw_jsonb() else {
+                return Ok(None);
+            };
+            match current.jsonb_item_type()? {
+                JsonbItemType::Array(_) => {
+                    let KeyPath::Index(index) = path else {
+                        return Ok(None);
+                    };
+                    let Some(array_iter) = ArrayIterator::new(current)? else {
+                        return Ok(None);
+                    };
+                    let length = array_iter.len() as i32;
+                    if *index > length || length + *index < 0 {
+                        return Ok(None);
+                    }
+                    let index = if *index >= 0 {
+                        *index as usize
+                    } else {
+                        (length + *index) as usize
+                    };
+                    match array_iter.get(index)? {
+                        Some(item) => current_item = item,
+                        None => return Ok(None),
+                    }
+                }
+                JsonbItemType::Object(_) => {
+                    let index_name;
+                    let name = match path {
+                        KeyPath::Index(index) => {
+                            index_name = index.to_string();
+                            index_name.as_str()
+                        }
+                        KeyPath::Name(name) | KeyPath::QuotedName(name) => name.as_ref(),
+                    };
+                    match current.get_object_value_by_key_name(name, |name, key| key.eq(name))? {
+                        Some(item) => current_item = item,
+                        None => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(current_item))
+    }
+
+    /// Looks up a path made only of object fields, optionally after `$`, the
+    /// way the selector would, but without its queue. Returns `None` for any
+    /// other path; the caller then runs the selector.
+    fn field_chain_item(&self, json_path: &JsonPath<'_>) -> Option<Result<Option<JsonbItem<'a>>>> {
+        let fields = match json_path.paths.as_slice() {
+            [Path::Root, fields @ ..] => fields,
+            fields => fields,
+        };
+        let is_field = |path: &Path<'_>| {
+            matches!(
+                path,
+                Path::DotField(_) | Path::ColonField(_) | Path::ObjectField(_)
+            )
+        };
+        if !fields.iter().all(is_field) {
+            return None;
+        }
+        Some((|| {
+            let mut item = JsonbItem::Raw(*self);
+            for path in fields {
+                let (Path::DotField(name) | Path::ColonField(name) | Path::ObjectField(name)) =
+                    path
+                else {
+                    unreachable!("checked above");
+                };
+                // Like the selector, a field of anything but an object selects nothing.
+                let JsonbItem::Raw(raw) = item else {
+                    return Ok(None);
+                };
+                if !matches!(raw.jsonb_item_type()?, JsonbItemType::Object(_)) {
+                    return Ok(None);
+                }
+                match raw.get_object_value_by_key_name(name, |name, key| key.eq(name))? {
+                    Some(value) => item = value,
+                    None => return Ok(None),
+                }
+            }
+            Ok(Some(item))
+        })())
+    }
+}
+
+/// Appends a found item to `out` and reports whether there was one.
+fn append_found(item: Option<JsonbItem<'_>>, out: &mut Vec<u8>) -> Result<bool> {
+    match item {
+        Some(item) => {
+            item.append_jsonb_to(out)?;
+            Ok(true)
+        }
+        None => Ok(false),
     }
 }

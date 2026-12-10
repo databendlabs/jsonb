@@ -14,6 +14,7 @@
 
 // This file contains functions that specifically operate on JSONB array values.
 
+use crate::core::value_writer::append_array_values;
 use crate::core::ArrayBuilder;
 use crate::core::ArrayDistinctBuilder;
 use crate::core::ArrayIterator;
@@ -125,6 +126,60 @@ impl RawJsonb<'_> {
             }
             None => Ok(None),
         }
+    }
+
+    /// Appends each element of a JSONB array to `out`, as a JSONB value of
+    /// its own, and calls `on_value` with the length of `out` after each one.
+    ///
+    /// This is [`RawJsonb::array_values`] writing into a caller's buffer, such
+    /// as the data of a column builder whose offsets `on_value` pushes,
+    /// instead of allocating a value per element. The appended values are the
+    /// same bytes `array_values` returns.
+    ///
+    /// The whole input is checked before anything is written, whatever its
+    /// type: its structure and nesting depth, as
+    /// [`ValueWriter::raw`](crate::ValueWriter::raw) checks embedded JSONB,
+    /// and also that every number and extension value decodes, every string
+    /// and key is UTF-8, and the keys of every object are in strictly
+    /// increasing byte order. `array_values` copies elements it does not
+    /// decode unchecked, so it accepts some input this function rejects.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(Some(len))` - The `len` elements were appended.
+    /// * `Ok(None)` - The input is not an array. `out` is unchanged.
+    /// * `Err(Error)` - The JSONB data is invalid. `out` is unchanged and
+    ///   `on_value` was not called.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use jsonb::OwnedJsonb;
+    /// use jsonb::RawJsonb;
+    ///
+    /// let arr_jsonb = r#"[1, "a", {"b": 2}]"#.parse::<OwnedJsonb>().unwrap();
+    /// let mut data = Vec::new();
+    /// let mut offsets = vec![0];
+    /// let len = arr_jsonb
+    ///     .as_raw()
+    ///     .array_values_to(&mut data, |end| offsets.push(end))
+    ///     .unwrap();
+    /// assert_eq!(len, Some(3));
+    /// let values: Vec<String> = offsets
+    ///     .windows(2)
+    ///     .map(|w| RawJsonb::new(&data[w[0]..w[1]]).to_string())
+    ///     .collect();
+    /// assert_eq!(values, ["1", r#""a""#, r#"{"b":2}"#]);
+    ///
+    /// let obj_jsonb = r#"{"a": 1}"#.parse::<OwnedJsonb>().unwrap();
+    /// assert_eq!(obj_jsonb.as_raw().array_values_to(&mut data, |_| {}).unwrap(), None);
+    /// ```
+    pub fn array_values_to(
+        &self,
+        out: &mut Vec<u8>,
+        on_value: impl FnMut(usize),
+    ) -> Result<Option<usize>> {
+        append_array_values(*self, out, on_value)
     }
 
     /// Returns a JSONB array with duplicate elements removed.
