@@ -694,28 +694,21 @@ fn reserve_entries(out: &mut Vec<u8>, header: u32, count: usize) -> Result<usize
 /// own, calling `on_value` with the end of `out` after each one. Returns the
 /// number of elements, or `None` if `raw` is not an array.
 ///
-/// Every element is checked before any is written, so on error `out` is
-/// unchanged and `on_value` was not called.
+/// All of `raw` is checked first with [`RawJsonb::check_decodable`], so on error `out`
+/// is unchanged and `on_value` was not called.
 pub(crate) fn append_array_values(
     raw: RawJsonb<'_>,
     out: &mut Vec<u8>,
     mut on_value: impl FnMut(usize),
 ) -> Result<Option<usize>> {
+    raw.check_decodable()?;
     let (tag, len) = raw.read_header(0)?;
     if tag != ARRAY_CONTAINER_TAG {
         return Ok(None);
     }
     for entry in Entries::new(raw, len) {
-        check_member(entry?)?;
-    }
-    let start = out.len();
-    for entry in Entries::new(raw, len) {
-        // The first pass read every entry, so none fails here.
-        let Ok(entry) = entry else {
-            out.truncate(start);
-            return Err(Error::InvalidJsonb);
-        };
-        append_member(entry, out);
+        // `check_decodable` read every entry, so none fails here.
+        append_member(entry?, out);
         on_value(out.len());
     }
     Ok(Some(len))
@@ -726,44 +719,75 @@ pub(crate) fn append_array_values(
 /// after each one. Returns the number of members, or `None` if `raw` is not
 /// an object.
 ///
-/// Every member is checked before any is written, so on error `out` is
-/// unchanged and `on_entry` was not called.
+/// All of `raw` is checked first with [`RawJsonb::check_decodable`], so on error `out`
+/// is unchanged and `on_entry` was not called.
 pub(crate) fn append_object_entries<'a>(
     raw: RawJsonb<'a>,
     out: &mut Vec<u8>,
     mut on_entry: impl FnMut(&'a str, usize),
 ) -> Result<Option<usize>> {
+    raw.check_decodable()?;
     let (tag, len) = raw.read_header(0)?;
     if tag != OBJECT_CONTAINER_TAG {
         return Ok(None);
     }
     let (keys, values) = Entries::object(raw, len)?;
     for (key, value) in keys.zip(values) {
-        key?.object_key()?;
-        check_member(value?)?;
-    }
-    let start = out.len();
-    let (keys, values) = Entries::object(raw, len)?;
-    for (key, value) in keys.zip(values) {
-        // The first pass read and checked every entry, so none fails here.
-        let (Ok(key), Ok(value)) = (key.and_then(|key| key.object_key()), value) else {
-            out.truncate(start);
-            return Err(Error::InvalidJsonb);
-        };
-        append_member(value, out);
+        // `check_decodable` read and checked every entry, so none fails here.
+        let key = key?.object_key()?;
+        append_member(value?, out);
         on_entry(key, out.len());
     }
     Ok(Some(len))
 }
 
-/// Checks a member of a root container like `raw()` checks embedded JSONB:
-/// a container fully, with the root counted in the depth, and a scalar's
-/// type. A string is also checked to be UTF-8, as the decoding readers do.
-fn check_member(entry: RawEntry<'_>) -> Result<()> {
-    if entry.is_container() {
-        check_raw_container(entry.container(), 1)
-    } else {
-        entry.into_item().map(drop)
+impl RawJsonb<'_> {
+    /// Checks that all of this value decodes: what `ValueWriter::raw` checks,
+    /// and also that every number and extension value decodes, every string
+    /// and key is UTF-8, and the keys of every object are in strictly
+    /// increasing byte order, as the encoders write them.
+    pub(crate) fn check_decodable(&self) -> Result<()> {
+        self.check_decodable_at(0)
+    }
+
+    /// [`RawJsonb::check_decodable`] for a value nested `depth` levels deep.
+    fn check_decodable_at(&self, depth: usize) -> Result<()> {
+        let (tag, len) = self.read_header(0)?;
+        match tag {
+            ARRAY_CONTAINER_TAG => {
+                let depth = enter_container(depth)?;
+                for entry in Entries::new(*self, len) {
+                    check_decodable_entry(entry?, depth)?;
+                }
+            }
+            OBJECT_CONTAINER_TAG => {
+                let depth = enter_container(depth)?;
+                let (keys, values) = Entries::object(*self, len)?;
+                let mut prev_key: Option<&str> = None;
+                for key in keys {
+                    let key = key?.object_key()?;
+                    if prev_key.is_some_and(|prev| prev >= key) {
+                        return Err(Error::InvalidJsonb);
+                    }
+                    prev_key = Some(key);
+                }
+                for value in values {
+                    check_decodable_entry(value?, depth)?;
+                }
+            }
+            _ => check_decodable_entry(RawEntry::from_jsonb(*self)?, depth)?,
+        }
+        Ok(())
+    }
+}
+
+fn check_decodable_entry(entry: RawEntry<'_>, depth: usize) -> Result<()> {
+    match entry.type_code {
+        CONTAINER_TAG => entry.container().check_decodable_at(depth),
+        NUMBER_TAG => Number::decode(entry.payload).map(drop),
+        EXTENSION_TAG => ExtensionValue::decode(entry.payload).map(drop),
+        // Checks a string as UTF-8, and rejects unknown type codes.
+        _ => entry.into_item().map(drop),
     }
 }
 

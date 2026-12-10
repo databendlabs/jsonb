@@ -166,11 +166,13 @@ impl RawJsonb<'_> {
     /// with the key, instead of allocating a key and a value per member. The
     /// appended values are the same bytes `object_each` returns.
     ///
-    /// Every member is checked before any is written, like
-    /// [`ValueWriter::raw`](crate::ValueWriter::raw) checks embedded JSONB: a
-    /// nested container fully, up to the nesting limit, and a key or string
-    /// value as UTF-8. `object_each` copies nested containers without checking
-    /// them, so it accepts some input this function rejects.
+    /// The whole input is checked before anything is written, whatever its
+    /// type: its structure and nesting depth, as
+    /// [`ValueWriter::raw`](crate::ValueWriter::raw) checks embedded JSONB,
+    /// and also that every number and extension value decodes, every string
+    /// and key is UTF-8, and the keys of every object are in strictly
+    /// increasing byte order. `object_each` copies values it does not decode
+    /// unchecked, so it accepts some input this function rejects.
     ///
     /// # Returns
     ///

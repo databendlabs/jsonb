@@ -194,6 +194,8 @@ fn member_docs() -> Vec<Vec<u8>> {
         "1",
     ];
     let mut docs = docs();
+    // The malformed object, which the other members tests cover.
+    docs.pop();
     docs.extend(
         texts
             .iter()
@@ -294,45 +296,61 @@ fn members_append_the_bytes_of_the_returned_values() {
 
 #[test]
 fn members_are_checked_before_any_is_appended() {
-    // The second member is invalid in each document, so the first one would be
-    // appended if members were checked one at a time.
-    let bad_string = container(&[0x8000_0002, 0x0000_0000, 0x1000_0001], &[0xFF]);
-    let bad_nested = container(&[0x8000_0002, 0x0000_0000, 0x5000_0004], &[0xFF; 4]);
-    let bad_key = container(
-        &[
-            0x4000_0002,
-            0x1000_0001,
-            0x1000_0001,
-            0x0000_0000,
-            0x0000_0000,
-        ],
-        &[b'a', 0xFF],
-    );
-    let bad_value = container(
-        &[
-            0x4000_0002,
-            0x1000_0001,
-            0x1000_0001,
-            0x0000_0000,
-            0x5000_0004,
-        ],
-        &[b'a', b'b', 0xFF, 0xFF, 0xFF, 0xFF],
-    );
-    // The allocating versions copy nested containers unchecked.
-    assert!(RawJsonb::new(&bad_nested).array_values().is_ok());
-    assert!(RawJsonb::new(&bad_value).object_each().is_ok());
-    assert!(RawJsonb::new(&bad_string).array_values().is_err());
-    assert!(RawJsonb::new(&bad_key).object_each().is_err());
+    // In each document the first member is valid, so it would be appended if
+    // members were checked one at a time.
+    let null = 0x0000_0000;
+    let object = |keys: &[u8], value: u32, payload: &[u8]| {
+        let mut data = keys.to_vec();
+        data.extend_from_slice(payload);
+        container(&[0x4000_0002, 0x1000_0001, 0x1000_0001, null, value], &data)
+    };
+    let bad_number = container(&[0x8000_0001, 0x2000_0001], &[0xFF]);
+    let cases = [
+        (
+            "bad string",
+            container(&[0x8000_0002, null, 0x1000_0001], &[0xFF]),
+        ),
+        (
+            "bad container",
+            container(&[0x8000_0002, null, 0x5000_0004], &[0xFF; 4]),
+        ),
+        (
+            "bad number",
+            container(&[0x8000_0002, null, 0x2000_0001], &[0xFF]),
+        ),
+        // A date is 4 bytes after its type byte.
+        (
+            "bad date",
+            container(&[0x8000_0002, null, 0x6000_0002], &[0x10, 0x01]),
+        ),
+        (
+            "nested bad number",
+            container(&[0x8000_0002, null, 0x5000_0009], &bad_number),
+        ),
+        ("bad key", object(&[b'a', 0xFF], null, &[])),
+        ("bad value", object(b"ab", 0x5000_0004, &[0xFF; 4])),
+        ("unsorted keys", object(b"ba", null, &[])),
+        ("duplicate keys", object(b"aa", null, &[])),
+        ("number key", docs().pop().unwrap()),
+        (
+            "bad scalar",
+            container(&[0x2000_0000, 0x2000_0001], &[0xFF]),
+        ),
+    ];
+    // The allocating versions copy members they do not decode unchecked.
+    assert!(RawJsonb::new(&cases[1].1).array_values().is_ok());
+    assert!(RawJsonb::new(&cases[2].1).array_values().is_ok());
+    assert!(RawJsonb::new(&cases[6].1).object_each().is_ok());
+    assert!(RawJsonb::new(&cases[7].1).object_each().is_ok());
 
-    for doc in [&bad_string, &bad_nested] {
+    // The whole input is checked, whatever its type.
+    for (what, doc) in &cases {
         let (result, out, ends) = array_values_to(RawJsonb::new(doc));
-        assert!(result.is_err(), "{doc:x?}");
-        assert_eq!((&out[..], ends), (&b"prefix"[..], vec![]), "{doc:x?}");
-    }
-    for doc in [&bad_key, &bad_value] {
+        assert!(result.is_err(), "array_values_to: {what}");
+        assert_eq!((&out[..], ends), (&b"prefix"[..], vec![]), "{what}");
         let (result, out, ends) = object_each_to(RawJsonb::new(doc));
-        assert!(result.is_err(), "{doc:x?}");
-        assert_eq!((&out[..], ends), (&b"prefix"[..], vec![]), "{doc:x?}");
+        assert!(result.is_err(), "object_each_to: {what}");
+        assert_eq!((&out[..], ends), (&b"prefix"[..], vec![]), "{what}");
     }
 }
 
