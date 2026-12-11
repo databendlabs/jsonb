@@ -12,6 +12,7 @@ repository root.
 | `parser` | Parsing JSON text with jsonb, serde_json, json-deserializer and simd-json |
 | `get_path` | Looking up a value by path in jsonb and in `serde_json::Value` |
 | `strip_nulls` | `strip_nulls` on JSONB, and the same through `Value` |
+| `leaf` | `visit_leaves` and `visit_leaf_paths` against the walks that Databend had of its own, on each file and on each status of `twitter.json` as a row |
 
 `read`, `write` and `array` run every operation on four documents:
 `data/canada.json` (mostly numbers), `data/citm_catalog.json` (mostly

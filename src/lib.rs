@@ -80,6 +80,20 @@ mod raw;
 mod util;
 mod value;
 
+#[cfg(feature = "databend")]
+pub use core::ArrayVisit;
+#[cfg(feature = "databend")]
+pub use core::Leaf;
+#[cfg(feature = "databend")]
+pub use core::LeafKind;
+#[cfg(feature = "databend")]
+pub use core::LeafPathVisitor;
+#[cfg(feature = "databend")]
+pub use core::LeafPos;
+#[cfg(feature = "databend")]
+pub use core::LeafValue;
+#[cfg(feature = "databend")]
+pub use core::LeafVisitor;
 pub use error::Error;
 pub use extension::*;
 #[allow(unused_imports)]
