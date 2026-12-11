@@ -312,7 +312,89 @@ impl<'a> RawJsonb<'a> {
     }
 }
 
+/// The most bytes that [`Number::compact_encode`] writes for a number other
+/// than a `Decimal128` or a `Decimal256`.
+pub(crate) const SMALL_NUMBER_LEN: usize = 10;
+
+/// The encoded bytes of a small number, and how many of them are used.
+pub(crate) type SmallNumber = ([u8; SMALL_NUMBER_LEN], usize);
+
 impl Number {
+    /// Encodes the number into an array as [`Self::compact_encode`] writes
+    /// it, if that takes at most `SMALL_NUMBER_LEN` bytes; returns `Ok(None)`
+    /// for a `Decimal128` or a `Decimal256`.
+    ///
+    /// `compact_encode` keeps its own fixed-size writes, which are faster for
+    /// a `Vec`; a test checks that both write the same bytes.
+    #[inline]
+    pub(crate) fn compact_encode_small(&self) -> Result<Option<SmallNumber>> {
+        let mut out = [0; SMALL_NUMBER_LEN];
+        let len = match self {
+            Self::Int64(0) | Self::UInt64(0) => {
+                out[0] = NUMBER_ZERO;
+                1
+            }
+            Self::Int64(v) => {
+                out[0] = NUMBER_INT;
+                if let Ok(v) = i8::try_from(*v) {
+                    out[1..2].copy_from_slice(&v.to_be_bytes());
+                    2
+                } else if let Ok(v) = i16::try_from(*v) {
+                    out[1..3].copy_from_slice(&v.to_be_bytes());
+                    3
+                } else if let Ok(v) = i32::try_from(*v) {
+                    out[1..5].copy_from_slice(&v.to_be_bytes());
+                    5
+                } else {
+                    out[1..9].copy_from_slice(&v.to_be_bytes());
+                    9
+                }
+            }
+            Self::UInt64(v) => {
+                out[0] = NUMBER_UINT;
+                if let Ok(v) = u8::try_from(*v) {
+                    out[1] = v;
+                    2
+                } else if let Ok(v) = u16::try_from(*v) {
+                    out[1..3].copy_from_slice(&v.to_be_bytes());
+                    3
+                } else if let Ok(v) = u32::try_from(*v) {
+                    out[1..5].copy_from_slice(&v.to_be_bytes());
+                    5
+                } else {
+                    out[1..9].copy_from_slice(&v.to_be_bytes());
+                    9
+                }
+            }
+            Self::Float64(v) if v.is_nan() => {
+                out[0] = NUMBER_NAN;
+                1
+            }
+            Self::Float64(v) if v.is_infinite() => {
+                out[0] = if v.is_sign_negative() {
+                    NUMBER_NEG_INF
+                } else {
+                    NUMBER_INF
+                };
+                1
+            }
+            Self::Float64(v) => {
+                out[0] = NUMBER_FLOAT;
+                out[1..9].copy_from_slice(&v.to_be_bytes());
+                9
+            }
+            Self::Decimal64(v) => {
+                Decimal64::new(v.scale, v.value)?;
+                out[0] = NUMBER_DECIMAL;
+                out[1..9].copy_from_slice(&v.value.to_be_bytes());
+                out[9] = v.scale;
+                10
+            }
+            Self::Decimal128(_) | Self::Decimal256(_) => return Ok(None),
+        };
+        Ok(Some((out, len)))
+    }
+
     #[inline]
     pub(crate) fn compact_encode<W: Write>(&self, mut writer: W) -> Result<usize> {
         match self {
@@ -719,6 +801,67 @@ impl<'a> RawEntry<'a> {
             }),
             CONTAINER_TAG => self.container().value_with_depth(depth),
             _ => Err(Error::InvalidJsonb),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compact_encode_small_matches_compact_encode() {
+        let mut numbers = vec![
+            Number::Float64(f64::NAN),
+            Number::Float64(f64::INFINITY),
+            Number::Float64(f64::NEG_INFINITY),
+            Number::Float64(-0.0),
+            Number::Float64(1.5),
+            Number::Decimal64(Decimal64 {
+                scale: 2,
+                value: -12345,
+            }),
+            Number::Decimal64(Decimal64 {
+                scale: 30,
+                value: 1,
+            }),
+            Number::Decimal128(Decimal128 {
+                scale: 2,
+                value: 12345,
+            }),
+        ];
+        for shift in 0..64 {
+            for delta in [-1_i64, 0, 1] {
+                let v = (1_i64 << shift).wrapping_add(delta);
+                numbers.push(Number::Int64(v));
+                numbers.push(Number::Int64(v.wrapping_neg()));
+                numbers.push(Number::UInt64(v as u64));
+                numbers.push(Number::UInt64((v as u64) << 1));
+            }
+        }
+        numbers.extend([
+            Number::Int64(i64::MIN),
+            Number::Int64(i64::MAX),
+            Number::UInt64(u64::MAX),
+        ]);
+        for number in numbers {
+            let mut expected = Vec::new();
+            let encoded = number.compact_encode(&mut expected);
+            match number.compact_encode_small() {
+                Ok(Some((bytes, len))) => {
+                    assert_eq!(encoded.unwrap(), len, "{number:?}");
+                    assert_eq!(&bytes[..len], &expected[..], "{number:?}");
+                }
+                Ok(None) => {
+                    assert!(matches!(
+                        number,
+                        Number::Decimal128(_) | Number::Decimal256(_)
+                    ));
+                }
+                Err(err) => {
+                    assert_eq!(encoded.unwrap_err().to_string(), err.to_string());
+                }
+            }
         }
     }
 }

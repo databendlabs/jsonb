@@ -59,7 +59,7 @@ fn test_parse_standard_ok(tests: Vec<(&str, Value<'_>)>) {
 fn test_parse_null() {
     test_parse_err(&[
         ("n", "EOF while parsing a value, pos 1"),
-        ("nul", "expected ident, pos 2"),
+        ("nul", "EOF while parsing a value, pos 3"),
         ("nulla", "trailing characters, pos 5"),
     ]);
 
@@ -125,8 +125,8 @@ fn test_parse_number_errors() {
         ("+1", "expected value, pos 1"),
         ("00", "invalid number, pos 2"),
         (".0", "expected value, pos 1"),
-        ("0.", "invalid number, pos 3"),
-        ("1.", "invalid number, pos 3"),
+        ("0.", "invalid number, pos 2"),
+        ("1.", "invalid number, pos 2"),
         ("1.e1", "invalid number, pos 3"),
     ]);
 }
@@ -350,6 +350,242 @@ fn test_parse_f64() {
     test_parse_ok(extended_tests);
 }
 
+/// Extended syntax that Snowflake's `PARSE_JSON` accepts: a comma after the
+/// last member of an object, `undefined`, `inf` and the `\'` escape.
+#[test]
+fn extended_syntax_accepts_snowflake_extensions() {
+    // The text, and standard JSON text for the value it parses to.
+    let accepted = [
+        // A comma after the last member.
+        ("{a:1,}", r#"{"a":1}"#),
+        (r#"{"a":1,}"#, r#"{"a":1}"#),
+        ("{a:1,b:2,}", r#"{"a":1,"b":2}"#),
+        ("{ 'a' : 1 , \n }", r#"{"a":1}"#),
+        ("{a:{b:[1,2],},}", r#"{"a":{"b":[1,2]}}"#),
+        // `undefined` is null, in any case.
+        ("undefined", "null"),
+        ("Undefined", "null"),
+        ("UNDEFINED", "null"),
+        ("[undefined]", "[null]"),
+        ("[undefined,1]", "[null,1]"),
+        ("[1,undefined,]", "[1,null,null]"),
+        ("{a:undefined}", r#"{"a":null}"#),
+        // As a key, it is the key.
+        ("{undefined:1}", r#"{"undefined":1}"#),
+        // `\'` in a string of either quote.
+        (r#"'a\'b'"#, r#""a'b""#),
+        (r#""a\'b""#, r#""a'b""#),
+        (r#""\'""#, r#""'""#),
+        (r#"'中\'文\n'"#, r#""中'文\n""#),
+        (r#"{'it\'s':'it\'s'}"#, r#"{"it's":"it's"}"#),
+    ];
+    for (text, expected) in accepted {
+        let expected = ParseOptions::new()
+            .standard_mode(true)
+            .parse_value(expected.as_bytes())
+            .unwrap();
+        let value = parse_value(text.as_bytes()).unwrap_or_else(|err| panic!("{text}: {err}"));
+        assert_eq!(value, expected, "{text}");
+        let owned = parse_owned_jsonb(text.as_bytes()).unwrap();
+        assert_eq!(owned.as_raw().to_value().unwrap(), expected, "{text}");
+    }
+
+    // `inf` in any case is infinity, with a sign or without.
+    for (text, expected) in [
+        ("inf", f64::INFINITY),
+        ("Inf", f64::INFINITY),
+        ("INF", f64::INFINITY),
+        ("+inf", f64::INFINITY),
+        ("-inf", f64::NEG_INFINITY),
+        ("-INF", f64::NEG_INFINITY),
+        ("Infinity", f64::INFINITY),
+        ("-infinity", f64::NEG_INFINITY),
+    ] {
+        for text in [
+            text.to_string(),
+            format!("[{text}]"),
+            format!("{{a:{text}}}"),
+        ] {
+            let owned = parse_owned_jsonb(text.as_bytes()).unwrap();
+            for value in [
+                parse_value(text.as_bytes()).unwrap(),
+                owned.as_raw().to_value().unwrap(),
+            ] {
+                let number = match &value {
+                    Value::Array(values) => &values[0],
+                    Value::Object(object) => &object["a"],
+                    value => value,
+                };
+                assert_eq!(number, &Value::Number(Number::Float64(expected)), "{text}");
+            }
+        }
+    }
+
+    // What stays an error, and where.
+    test_parse_err(&[
+        // Snowflake rejects a comma anywhere else in an object too.
+        (
+            "{,}",
+            "object attribute name cannot be invalid character, pos 2",
+        ),
+        (
+            "{,a:1}",
+            "object attribute name cannot be invalid character, pos 2",
+        ),
+        (
+            "{a:1,,}",
+            "object attribute name cannot be invalid character, pos 6",
+        ),
+        (
+            "{a:1,,b:2}",
+            "object attribute name cannot be invalid character, pos 6",
+        ),
+        ("{a:1,", "EOF while parsing a value, pos 5"),
+        ("undefine", "EOF while parsing a value, pos 8"),
+        ("undefinedx", "trailing characters, pos 10"),
+        ("undefinex", "expected ident, pos 9"),
+        ("in", "EOF while parsing a value, pos 2"),
+        ("infx", "trailing characters, pos 4"),
+        ("infi", "EOF while parsing a value, pos 4"),
+        ("Infinit", "EOF while parsing a value, pos 7"),
+        ("infinix", "expected ident, pos 7"),
+        ("-infx", "trailing characters, pos 5"),
+        (r#"'a\'"#, "EOF while parsing a value, pos 4"),
+    ]);
+
+    // Standard mode accepts none of them.
+    test_parse_standard_err(&[
+        (r#"{"a":1,}"#, "expected ident, pos 8"),
+        ("undefined", "expected value, pos 1"),
+        ("[undefined]", "expected value, pos 2"),
+        ("inf", "expected value, pos 1"),
+        ("-inf", "invalid number, pos 2"),
+        (r#""a\'b""#, "invalid escaped '27', pos 4"),
+    ]);
+    for text in [r#"{"a":1,}"#, "undefined", "inf", r#""a\'b""#] {
+        let standard = ParseOptions::new().standard_mode(true);
+        assert_eq!(
+            standard.parse_owned_jsonb(text.as_bytes()).map(drop),
+            standard.parse_value(text.as_bytes()).map(drop),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn syntax_positions_are_source_bytes() {
+    // Expected positions are in the original bytes, not character columns or
+    // offsets in the decoded string. Check both sinks and buffer rollback.
+    let cases: &[(&[u8], &str, usize)] = &[
+        (r#""中\n\q""#.as_bytes(), "invalid escaped '71'", 8),
+        (r#"{"中":"\uZ123"}"#.as_bytes(), "invalid hex '5A'", 11),
+        (r#""文\uD800\u{12G4}""#.as_bytes(), "invalid hex '47'", 16),
+        (
+            r#""中\u{0041!""#.as_bytes(),
+            "unexpected end of hex escape",
+            12,
+        ),
+        (b"\"a\xffxyz\"", "invalid string", 3),
+        (b"[\"\\u4E2D\\n\xffxyz\"]", "invalid string", 11),
+        // Long enough for SIMD validation, which does not locate the byte.
+        (
+            &[b"\"".as_slice(), &"中".repeat(40).into_bytes(), b"\xffx\""].concat(),
+            "invalid string",
+            122,
+        ),
+        (r#"["中文" 0]"#.as_bytes(), "expected `,` or `]`", 11),
+        (r#"{"中" 0}"#.as_bytes(), "expected `:`", 8),
+        // A `\u` escape that the closing quote cuts short is reported at the
+        // quote, where it should go on, and not as the end of the input.
+        (r#""中\u""#.as_bytes(), "unexpected end of hex escape", 7),
+        (
+            r#"["中\u",0]"#.as_bytes(),
+            "unexpected end of hex escape",
+            8,
+        ),
+        (
+            r#"["中\u12",0]"#.as_bytes(),
+            "unexpected end of hex escape",
+            10,
+        ),
+        (
+            r#"["中\u{0041",0]"#.as_bytes(),
+            "unexpected end of hex escape",
+            13,
+        ),
+        // A byte that is not a hex digit is reported where it is, whatever
+        // follows the string.
+        (r#"["中\u{41}"]"#.as_bytes(), "invalid hex '7D'", 11),
+        (r#"["中\u{41}",0]"#.as_bytes(), "invalid hex '7D'", 11),
+        (r#"["中\u1x",0]"#.as_bytes(), "invalid hex '78'", 9),
+        // A string that the input ends is an EOF error, even after a
+        // malformed escape.
+        (
+            r#""中\uZZZZ 文"#.as_bytes(),
+            "EOF while parsing a value",
+            14,
+        ),
+        (r#""中\u12"#.as_bytes(), "EOF while parsing a value", 8),
+        (r#""中\u{12"#.as_bytes(), "EOF while parsing a value", 9),
+        (b"\"\xe4\xb8", "EOF while parsing a value", 3),
+        (
+            r#"{"中":0,"中":1}"#.as_bytes(),
+            "duplicate object attribute \"中\"",
+            10,
+        ),
+        (b"1e+", "invalid number", 3),
+        (b"1e+]", "invalid number", 4),
+    ];
+    for standard in [false, true] {
+        let options = ParseOptions::new().standard_mode(standard);
+        for &(input, reason, pos) in cases {
+            let expected = format!("{reason}, pos {pos}");
+            let err = options.parse_value(input).unwrap_err();
+            assert_eq!(err.to_string(), expected, "{input:?}");
+            // An EOF error is at the end of the input.
+            assert!(
+                !reason.starts_with("EOF") || pos == input.len(),
+                "{input:?}"
+            );
+            let mut out = vec![0xaa];
+            assert_eq!(
+                options.parse_owned_jsonb_with_buf(input, &mut out),
+                Err(err)
+            );
+            assert_eq!(out, [0xaa]);
+        }
+    }
+
+    // Extended syntax only: unquoted keys, and literals in any case, where
+    // `n` starts both `null` and `NaN`.
+    let extended: &[(&[u8], &str, usize)] = &[
+        // An incomplete multibyte sequence ends the input.
+        (b"{\xe4\xb8", "EOF while parsing a value", 3),
+        // An invalid byte in a key is reported where it is, not as the end
+        // of the input that the bytes skipped after it used to reach.
+        (b"{a\xff:1}", "invalid string", 3),
+        (b"{\xe4\xb8\xad\xff:1}", "invalid string", 5),
+        (b"{\xe4\xb8\xad\xe4:1}", "invalid string", 5),
+        // A truncated literal ends the input; a wrong byte is reported.
+        (b"nul", "EOF while parsing a value", 3),
+        (b"nu", "EOF while parsing a value", 2),
+        (b"na", "EOF while parsing a value", 2),
+        ("[\"中\",nul".as_bytes(), "EOF while parsing a value", 10),
+        ("[\"中\",nulx]".as_bytes(), "expected ident", 11),
+        (b"nax", "expected ident", 3),
+        (b"nx", "expected ident", 2),
+    ];
+    for &(input, reason, pos) in extended {
+        let err = parse_value(input).unwrap_err();
+        assert_eq!(err.to_string(), format!("{reason}, pos {pos}"), "{input:?}");
+        assert!(
+            !reason.starts_with("EOF") || pos == input.len(),
+            "{input:?}"
+        );
+        assert_eq!(parse_owned_jsonb(input).unwrap_err(), err, "{input:?}");
+    }
+}
+
 #[test]
 fn test_parse_string() {
     test_parse_err(&[
@@ -422,7 +658,7 @@ fn test_parse_array() {
         ("[ ", "EOF while parsing a value, pos 2"),
         ("[1", "EOF while parsing a value, pos 2"),
         ("[1,", "EOF while parsing a value, pos 3"),
-        ("[1 2]", "expected `,` or `]`, pos 3"),
+        ("[1 2]", "expected `,` or `]`, pos 4"),
         ("[]a", "trailing characters, pos 3"),
     ]);
 
@@ -431,7 +667,7 @@ fn test_parse_array() {
         ("[ ", "EOF while parsing a value, pos 2"),
         ("[1", "EOF while parsing a value, pos 2"),
         ("[1,", "EOF while parsing a value, pos 3"),
-        ("[1 2]", "expected `,` or `]`, pos 3"),
+        ("[1 2]", "expected `,` or `]`, pos 4"),
         ("[]a", "trailing characters, pos 3"),
         // Extended JSON array syntax return error in standard mode
         ("[1, ]", "expected value, pos 5"),
@@ -521,15 +757,15 @@ fn test_parse_object() {
         ("{ \"a\"", "EOF while parsing a value, pos 5"),
         ("{\"a\"", "EOF while parsing a value, pos 4"),
         ("{\"a\" ", "EOF while parsing a value, pos 5"),
-        ("{\"a\" 1", "expected `:`, pos 5"),
+        ("{\"a\" 1", "expected `:`, pos 6"),
         ("{\"a\":", "EOF while parsing a value, pos 5"),
         ("{\"a\":1", "EOF while parsing a value, pos 6"),
-        ("{\"a\":1 1", "expected `,` or `}`, pos 7"),
+        ("{\"a\":1 1", "expected `,` or `}`, pos 8"),
         ("{\"a\":1,", "EOF while parsing a value, pos 7"),
         ("{}a", "trailing characters, pos 3"),
         (
             "{\"k\":\"v\",\"k\":\"v2\"}",
-            "duplicate object attribute \"k\", pos 12",
+            "duplicate object attribute \"k\", pos 10",
         ),
     ]);
 

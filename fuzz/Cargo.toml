@@ -36,6 +36,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "json_text_diff"
+path = "src/bin/json_text_diff.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "json_path"
 path = "src/bin/json_path.rs"
 test = false

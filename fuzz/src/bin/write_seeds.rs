@@ -115,6 +115,12 @@ fn write(target: &str, seeds: impl IntoIterator<Item = Vec<u8>>) -> std::io::Res
 
 fn main() -> std::io::Result<()> {
     write("json_text", JSON.iter().map(|s| s.as_bytes().to_vec()))?;
+    // `json_text_diff` reads the parse options from the first byte.
+    write(
+        "json_text_diff",
+        JSON.iter()
+            .flat_map(|s| (0u8..8).map(move |bits| [&[bits], s.as_bytes()].concat())),
+    )?;
     write("json_path", PATHS.iter().map(|s| s.as_bytes().to_vec()))?;
     write(
         "binary_ops",
