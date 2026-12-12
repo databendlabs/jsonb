@@ -1,0 +1,177 @@
+// Copyright 2023 Datafuse Labs.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The walk of [`RawJsonb::visit_leaves`], which validates all it visits.
+
+use super::super::constants::*;
+use super::super::util::decode_str;
+use super::canonical::check_canonical;
+use super::object_values_start;
+use super::pos::scalar_kind;
+use super::read_entry;
+use super::ArrayVisit;
+use super::Entry;
+use super::Leaf;
+use super::LeafKind;
+use super::LeafPos;
+use super::LeafVisitor;
+use super::ObjectVisit;
+use crate::constants::enter_container;
+use crate::error::Error;
+use crate::error::Result;
+use crate::RawJsonb;
+
+pub(super) fn visit<V: LeafVisitor>(doc: &[u8], root: V::Node, visitor: &mut V) -> Result<()> {
+    let raw = RawJsonb::new(doc);
+    let mut walk = Walk { doc, visitor };
+    match raw.read_header(0)? {
+        (SCALAR_CONTAINER_TAG, _) => scalar_container(raw, 0).map(drop),
+        // A root that is a leaf has no path to report it at.
+        (OBJECT_CONTAINER_TAG, len)
+            if len > 0 && walk.visitor.object(root, len) == ObjectVisit::Members =>
+        {
+            walk.object(raw, 0, len, root, 0)
+        }
+        (ARRAY_CONTAINER_TAG, len)
+            if len > 0 && walk.visitor.array(root, len) == ArrayVisit::Elements =>
+        {
+            walk.array(raw, 0, len, root, 0)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Validates the scalar under the scalar header of `raw`, which is nested in
+/// `depth` containers, and returns its kind and the length of its payload,
+/// which starts 8 bytes into `raw`.
+///
+/// # Errors
+///
+/// Returns `Error::InvalidJsonb` for a container under the scalar header,
+/// which no encoder writes, and the errors of [`scalar_kind`].
+pub(super) fn scalar_container(raw: RawJsonb<'_>, depth: usize) -> Result<(LeafKind, usize)> {
+    enter_container(depth)?;
+    let jentry = raw.read_jentry(4)?;
+    if jentry.type_code == CONTAINER_TAG {
+        return Err(Error::InvalidJsonb);
+    }
+    let len = jentry.length as usize;
+    let payload = raw.slice(8..8usize.saturating_add(len))?;
+    Ok((scalar_kind(jentry.type_code, payload)?, len))
+}
+
+struct Walk<'a, 'v, V> {
+    /// The bytes that the positions of the leaves are in.
+    doc: &'a [u8],
+    visitor: &'v mut V,
+}
+
+impl<'a, V: LeafVisitor> Walk<'a, '_, V> {
+    /// Walks the object `raw` of `len` members, which is at `base` in the
+    /// document and at `node`, nested in `depth` containers.
+    fn object(
+        &mut self,
+        raw: RawJsonb<'a>,
+        base: usize,
+        len: usize,
+        node: V::Node,
+        depth: usize,
+    ) -> Result<()> {
+        let depth = enter_container(depth)?;
+        let mut key_offset = 4 + 8 * len;
+        let mut value_offset = object_values_start(raw, len)?;
+        let mut last_key: Option<&[u8]> = None;
+        for i in 0..len {
+            let key = read_entry(raw, 4 + 4 * i, &mut key_offset)?.payload;
+            // Lookups search the keys, so they must be in order, each once.
+            if last_key.is_some_and(|last| last >= key) {
+                return Err(Error::InvalidJsonb);
+            }
+            last_key = Some(key);
+            let key = decode_str(key)?;
+            let value = read_entry(raw, 4 + 4 * (len + i), &mut value_offset)?;
+            let child = self.visitor.member(node, key);
+            self.value(value, base, child, depth)?;
+        }
+        self.visitor.end_object(node);
+        Ok(())
+    }
+
+    /// Walks the elements of the array `raw`, as [`Self::object`] walks the
+    /// members of an object.
+    fn array(
+        &mut self,
+        raw: RawJsonb<'a>,
+        base: usize,
+        len: usize,
+        node: V::Node,
+        depth: usize,
+    ) -> Result<()> {
+        let depth = enter_container(depth)?;
+        let mut offset = 4 + 4 * len;
+        for i in 0..len {
+            let element = read_entry(raw, 4 + 4 * i, &mut offset)?;
+            let child = self.visitor.element(node, i);
+            self.value(element, base, child, depth)?;
+        }
+        self.visitor.end_array(node);
+        Ok(())
+    }
+
+    /// Visits the value `entry` of a container that is at `base` in the
+    /// document and nested in `depth` containers, itself included.
+    fn value(&mut self, entry: Entry<'a>, base: usize, node: V::Node, depth: usize) -> Result<()> {
+        let offset = base + entry.offset;
+        if entry.type_code != CONTAINER_TAG {
+            let kind = scalar_kind(entry.type_code, entry.payload)?;
+            self.leaf(node, kind, offset, entry.payload.len());
+            return Ok(());
+        }
+        let raw = RawJsonb::new(entry.payload);
+        match raw.read_header(0)? {
+            // A scalar under a header of its own, which no encoder nests.
+            (SCALAR_CONTAINER_TAG, _) => {
+                let (kind, len) = scalar_container(raw, depth)?;
+                self.leaf(node, kind, offset + 8, len);
+                Ok(())
+            }
+            (OBJECT_CONTAINER_TAG, len)
+                if len > 0 && self.visitor.object(node, len) == ObjectVisit::Members =>
+            {
+                self.object(raw, offset, len, node, depth)
+            }
+            (ARRAY_CONTAINER_TAG, len)
+                if len > 0 && self.visitor.array(node, len) == ArrayVisit::Elements =>
+            {
+                self.array(raw, offset, len, node, depth)
+            }
+            (header, _) => {
+                check_canonical(raw, depth)?;
+                let kind = if header == ARRAY_CONTAINER_TAG {
+                    LeafKind::Array
+                } else {
+                    LeafKind::Object
+                };
+                self.leaf(node, kind, offset, entry.payload.len());
+                Ok(())
+            }
+        }
+    }
+
+    #[inline]
+    fn leaf(&mut self, node: V::Node, kind: LeafKind, offset: usize, len: usize) {
+        let pos = LeafPos::new(kind, offset, len);
+        self.visitor.leaf(node, Leaf { pos, doc: self.doc });
+    }
+}

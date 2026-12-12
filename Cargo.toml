@@ -90,3 +90,7 @@ harness = false
 [[bench]]
 name = "json_path"
 harness = false
+
+[[bench]]
+name = "leaf"
+harness = false
