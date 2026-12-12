@@ -42,8 +42,10 @@ pub enum LeafKind {
     TimestampTz,
     TimestampNtz,
     Interval,
-    /// An array, or an empty object.
-    Container,
+    /// An array: an empty one, or one that the visitor has as a leaf.
+    Array,
+    /// An object: an empty one, or one that the visitor has as a leaf.
+    Object,
 }
 
 /// The value of a leaf, decoded.
@@ -54,7 +56,7 @@ pub enum LeafValue<'a> {
     Number(Number),
     String(&'a str),
     Extension(ExtensionValue<'a>),
-    /// An array, or an empty object.
+    /// An array or an object, as [`LeafKind`] tells.
     Container(RawJsonb<'a>),
 }
 
@@ -137,7 +139,7 @@ impl LeafPos {
             | LeafKind::TimestampTz
             | LeafKind::TimestampNtz
             | LeafKind::Interval => LeafValue::Extension(ExtensionValue::decode(payload)?),
-            LeafKind::Container => LeafValue::Container(RawJsonb::new(payload)),
+            LeafKind::Array | LeafKind::Object => LeafValue::Container(RawJsonb::new(payload)),
         })
     }
 
@@ -157,7 +159,7 @@ impl LeafPos {
             | LeafKind::TimestampTz
             | LeafKind::TimestampNtz
             | LeafKind::Interval => EXTENSION_TAG,
-            LeafKind::Container => return None,
+            LeafKind::Array | LeafKind::Object => return None,
         })
     }
 
@@ -165,7 +167,7 @@ impl LeafPos {
     /// [`LeafPos::write_jsonb_to`] writes.
     pub fn jsonb_len(&self) -> usize {
         match self.kind {
-            LeafKind::Container => self.len(),
+            LeafKind::Array | LeafKind::Object => self.len(),
             _ => 8 + self.len(),
         }
     }

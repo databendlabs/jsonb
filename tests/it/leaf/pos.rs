@@ -61,9 +61,9 @@ fn kinds_of_scalars() {
             LeafKind::Int64,
             LeafKind::Float64,
             LeafKind::String,
-            LeafKind::Container,
-            LeafKind::Container,
-            LeafKind::Container,
+            LeafKind::Array,
+            LeafKind::Object,
+            LeafKind::Array,
         ]
     );
 }

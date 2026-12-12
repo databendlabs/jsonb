@@ -26,6 +26,7 @@ use super::Leaf;
 use super::LeafKind;
 use super::LeafPos;
 use super::LeafVisitor;
+use super::ObjectVisit;
 use crate::constants::enter_container;
 use crate::error::Error;
 use crate::error::Result;
@@ -36,12 +37,17 @@ pub(super) fn visit<V: LeafVisitor>(doc: &[u8], root: V::Node, visitor: &mut V) 
     let mut walk = Walk { doc, visitor };
     match raw.read_header(0)? {
         (SCALAR_CONTAINER_TAG, _) => scalar_container(raw, 0).map(drop),
-        (OBJECT_CONTAINER_TAG, len) if len > 0 => walk.object(raw, 0, len, root, 0),
-        (ARRAY_CONTAINER_TAG, len) if len > 0 => match walk.visitor.array(root, len) {
-            ArrayVisit::Elements => walk.array(raw, 0, len, root, 0),
-            // A root array that is a leaf has no path to report it at.
-            ArrayVisit::Leaf => Ok(()),
-        },
+        // A root that is a leaf has no path to report it at.
+        (OBJECT_CONTAINER_TAG, len)
+            if len > 0 && walk.visitor.object(root, len) == ObjectVisit::Members =>
+        {
+            walk.object(raw, 0, len, root, 0)
+        }
+        (ARRAY_CONTAINER_TAG, len)
+            if len > 0 && walk.visitor.array(root, len) == ArrayVisit::Elements =>
+        {
+            walk.array(raw, 0, len, root, 0)
+        }
         _ => Ok(()),
     }
 }
@@ -98,6 +104,7 @@ impl<'a, V: LeafVisitor> Walk<'a, '_, V> {
             let child = self.visitor.member(node, key);
             self.value(value, base, child, depth)?;
         }
+        self.visitor.end_object(node);
         Ok(())
     }
 
@@ -118,6 +125,7 @@ impl<'a, V: LeafVisitor> Walk<'a, '_, V> {
             let child = self.visitor.element(node, i);
             self.value(element, base, child, depth)?;
         }
+        self.visitor.end_array(node);
         Ok(())
     }
 
@@ -138,15 +146,24 @@ impl<'a, V: LeafVisitor> Walk<'a, '_, V> {
                 self.leaf(node, kind, offset + 8, len);
                 Ok(())
             }
-            (OBJECT_CONTAINER_TAG, len) if len > 0 => self.object(raw, offset, len, node, depth),
+            (OBJECT_CONTAINER_TAG, len)
+                if len > 0 && self.visitor.object(node, len) == ObjectVisit::Members =>
+            {
+                self.object(raw, offset, len, node, depth)
+            }
             (ARRAY_CONTAINER_TAG, len)
                 if len > 0 && self.visitor.array(node, len) == ArrayVisit::Elements =>
             {
                 self.array(raw, offset, len, node, depth)
             }
-            _ => {
+            (header, _) => {
                 check_canonical(raw, depth)?;
-                self.leaf(node, LeafKind::Container, offset, entry.payload.len());
+                let kind = if header == ARRAY_CONTAINER_TAG {
+                    LeafKind::Array
+                } else {
+                    LeafKind::Object
+                };
+                self.leaf(node, kind, offset, entry.payload.len());
                 Ok(())
             }
         }

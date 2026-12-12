@@ -24,6 +24,7 @@ use super::walk::scalar_container;
 use super::ArrayVisit;
 use super::Entry;
 use super::LeafPathVisitor;
+use super::ObjectVisit;
 use crate::constants::enter_container;
 use crate::error::Result;
 use crate::RawJsonb;
@@ -35,7 +36,11 @@ pub(super) fn visit<V: LeafPathVisitor>(
 ) -> Result<()> {
     match raw.read_header(0)? {
         (SCALAR_CONTAINER_TAG, _) => scalar_container(raw, 0).map(drop),
-        (OBJECT_CONTAINER_TAG, len) if len > 0 => object(raw, len, root, 0, visitor),
+        (OBJECT_CONTAINER_TAG, len)
+            if len > 0 && visitor.object(root, len) == ObjectVisit::Members =>
+        {
+            object(raw, len, root, 0, visitor)
+        }
         (ARRAY_CONTAINER_TAG, len)
             if len > 0 && visitor.array(root, len) == ArrayVisit::Elements =>
         {
@@ -64,6 +69,7 @@ fn object<V: LeafPathVisitor>(
         let child = visitor.member(node, key);
         self::value(value, child, depth, visitor)?;
     }
+    visitor.end_object(node);
     Ok(())
 }
 
@@ -83,6 +89,7 @@ fn array<V: LeafPathVisitor>(
         let child = visitor.element(node, i);
         value(element, child, depth, visitor)?;
     }
+    visitor.end_array(node);
     Ok(())
 }
 
@@ -107,7 +114,9 @@ fn value<V: LeafPathVisitor>(
         enter_container(depth)?;
         let raw = RawJsonb::new(entry.payload);
         match raw.read_header(0)? {
-            (OBJECT_CONTAINER_TAG, len) if len > 0 => {
+            (OBJECT_CONTAINER_TAG, len)
+                if len > 0 && visitor.object(node, len) == ObjectVisit::Members =>
+            {
                 return object(raw, len, node, depth, visitor);
             }
             (ARRAY_CONTAINER_TAG, len)

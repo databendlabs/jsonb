@@ -14,7 +14,9 @@
 
 //! The JSONB validation that Databend had of its own, in
 //! `src/query/expression/src/types/jsonb_codec.rs`, kept as it was to check
-//! the leaf visitors against.
+//! the leaf visitors against, with its `#[inline]` attributes, which the
+//! `leaf` bench depends on. Only the `recursive` attribute that grew the
+//! stack for deep containers is left out.
 
 pub const ARRAY_CONTAINER_TAG: u32 = 0x8000_0000;
 pub const OBJECT_CONTAINER_TAG: u32 = 0x4000_0000;
@@ -34,10 +36,12 @@ const JENTRY_LEN_MASK: u32 = 0x0FFF_FFFF;
 
 const MAX_NESTING_DEPTH: usize = 512;
 
+#[inline(always)]
 pub fn read_be_u32(b: &[u8], off: usize) -> Option<u32> {
     b.get(off..off + 4)?.try_into().ok().map(u32::from_be_bytes)
 }
 
+#[inline(always)]
 pub fn decode_jentry(e: u32) -> Option<(u32, usize)> {
     let (tc, len) = (e & JENTRY_TYPE_MASK, (e & JENTRY_LEN_MASK) as usize);
     (tc != JENTRY_TYPE_MASK
@@ -45,6 +49,7 @@ pub fn decode_jentry(e: u32) -> Option<(u32, usize)> {
     .then_some((tc, len))
 }
 
+#[inline(always)]
 pub fn validate_header(b: &[u8]) -> Option<(u32, usize)> {
     let h = read_be_u32(b, 0)?;
     let (t, n) = (
@@ -59,10 +64,12 @@ pub fn validate_header(b: &[u8]) -> Option<(u32, usize)> {
     }
 }
 
+#[inline]
 pub fn enter_depth(depth: usize) -> Option<usize> {
     (depth < MAX_NESTING_DEPTH).then_some(depth + 1)
 }
 
+#[inline(always)]
 pub fn validate_number(p: &[u8]) -> bool {
     let Some((&ty, rest)) = p.split_first() else {
         return false;
@@ -77,6 +84,7 @@ pub fn validate_number(p: &[u8]) -> bool {
     }
 }
 
+#[inline(always)]
 pub fn validate_extension(p: &[u8]) -> bool {
     let Some((&ty, rest)) = p.split_first() else {
         return false;
@@ -92,10 +100,12 @@ pub fn validate_extension(p: &[u8]) -> bool {
     }
 }
 
+#[inline(always)]
 pub fn validate_utf8(p: &[u8]) -> bool {
     p.is_ascii() || std::str::from_utf8(p).is_ok()
 }
 
+#[inline]
 pub fn validate_container(x: &[u8], depth: usize) -> Option<()> {
     if depth >= MAX_NESTING_DEPTH {
         return None;
@@ -135,6 +145,7 @@ pub fn validate_container(x: &[u8], depth: usize) -> Option<()> {
     }
 }
 
+#[inline]
 fn val_mem(x: &[u8], je: u32, off: usize, depth: usize) -> Option<usize> {
     let (tc, len) = decode_jentry(je)?;
     let p = x.get(off..off.checked_add(len)?)?;

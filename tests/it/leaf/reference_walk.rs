@@ -14,7 +14,8 @@
 
 //! The walks of JSONB objects that Databend had of its own for virtual
 //! columns, in `virtual_column/path_trie.rs`, kept as they were to check the
-//! leaf visitors against. Only the trie is the one of these tests.
+//! leaf visitors against, with their `#[inline]` attributes. Only the trie
+//! is the one of these tests.
 
 use super::reference_codec::*;
 use super::Trie;
@@ -23,10 +24,12 @@ use super::ROOT;
 /// A leaf: its `JEntry` type, and its payload's offset and length.
 pub type RawSlice = (u32, usize, usize);
 
+#[inline]
 fn read_jentry(data: &[u8], offset: usize) -> Result<(u32, usize), ()> {
     read_be_u32(data, offset).and_then(decode_jentry).ok_or(())
 }
 
+#[inline]
 fn validate_scalar_entry(type_code: u32, payload: &[u8]) -> Result<(), ()> {
     let valid = match type_code {
         NULL_JENTRY | TRUE_JENTRY | FALSE_JENTRY => true,
@@ -42,6 +45,7 @@ fn validate_scalar_entry(type_code: u32, payload: &[u8]) -> Result<(), ()> {
     }
 }
 
+#[inline]
 fn validate_scalar_container(raw: &[u8], depth: usize) -> Result<(u32, usize), ()> {
     enter_depth(depth).ok_or(())?;
     let (inner_type, inner_len) = read_jentry(raw, 4)?;
@@ -54,6 +58,7 @@ fn validate_scalar_container(raw: &[u8], depth: usize) -> Result<(u32, usize), (
     Ok((inner_type, inner_len))
 }
 
+#[inline]
 fn walk_object_entries<F>(
     obj: &[u8],
     obj_rel_offset: usize,

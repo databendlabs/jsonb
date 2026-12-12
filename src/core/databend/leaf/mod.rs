@@ -35,6 +35,17 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::RawJsonb;
 
+/// What to do with an object that has members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ObjectVisit {
+    /// Each member is visited: a scalar is a leaf, and an object or an array
+    /// in it is asked about in turn.
+    Members,
+    /// The object is a leaf.
+    Leaf,
+}
+
 /// What to do with an array that has elements.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -53,8 +64,18 @@ pub trait LeafVisitor {
     /// node it is given for the root.
     type Node: Copy;
 
+    /// What to do with the object of `len` members at `node`, where `len` is
+    /// not zero. By default its members are visited.
+    fn object(&mut self, _node: Self::Node, _len: usize) -> ObjectVisit {
+        ObjectVisit::Members
+    }
+
     /// The node of the member `key` of the object at `parent`.
     fn member(&mut self, parent: Self::Node, key: &str) -> Self::Node;
+
+    /// The members of the object at `node`, which [`LeafVisitor::object`]
+    /// chose to visit, have all been visited, with all that is in them.
+    fn end_object(&mut self, _node: Self::Node) {}
 
     /// What to do with the array of `len` elements at `node`, where `len` is
     /// not zero. By default it is a leaf.
@@ -69,6 +90,10 @@ pub trait LeafVisitor {
         parent
     }
 
+    /// The elements of the array at `node`, which [`LeafVisitor::array`]
+    /// chose to visit, have all been visited, with all that is in them.
+    fn end_array(&mut self, _node: Self::Node) {}
+
     /// A leaf at `node`.
     fn leaf(&mut self, node: Self::Node, leaf: Leaf<'_>);
 }
@@ -79,8 +104,16 @@ pub trait LeafPathVisitor {
     /// See [`LeafVisitor::Node`].
     type Node: Copy;
 
+    /// See [`LeafVisitor::object`].
+    fn object(&mut self, _node: Self::Node, _len: usize) -> ObjectVisit {
+        ObjectVisit::Members
+    }
+
     /// See [`LeafVisitor::member`].
     fn member(&mut self, parent: Self::Node, key: &str) -> Self::Node;
+
+    /// See [`LeafVisitor::end_object`].
+    fn end_object(&mut self, _node: Self::Node) {}
 
     /// See [`LeafVisitor::array`].
     fn array(&mut self, _node: Self::Node, _len: usize) -> ArrayVisit {
@@ -91,6 +124,9 @@ pub trait LeafPathVisitor {
     fn element(&mut self, parent: Self::Node, _index: usize) -> Self::Node {
         parent
     }
+
+    /// See [`LeafVisitor::end_array`].
+    fn end_array(&mut self, _node: Self::Node) {}
 
     /// There is a leaf at `node`.
     fn path(&mut self, node: Self::Node);
@@ -145,17 +181,18 @@ fn object_values_start(raw: RawJsonb<'_>, len: usize) -> Result<usize> {
 }
 
 impl RawJsonb<'_> {
-    /// Visits each leaf under the root object, validating everything on the
-    /// way: the leaves are the scalars, the empty objects, and the arrays
-    /// that the visitor does not choose to visit by their elements.
+    /// Visits each leaf under the root, validating everything on the way:
+    /// the leaves are the scalars, the empty objects and arrays, and the
+    /// objects and arrays that the visitor chooses to have as leaves. By
+    /// default the members of an object are visited and an array is a leaf.
     ///
     /// Unlike [`RawJsonb::visit_scalar_key_values`], this builds no path and
     /// decodes no value: `visitor` gets a node of its own for each member on
-    /// the way and a [`Leaf`] that says where the value is.
+    /// the way and a [`Leaf`] that says where the value is. It is also told
+    /// when the members of an object and the elements of an array end.
     ///
-    /// A root that is a scalar or an empty object has no leaves. A root array
-    /// has none either, and is not validated, unless the visitor visits its
-    /// elements.
+    /// A root that is a scalar or is empty has no leaves. Neither has a root
+    /// that the visitor has as a leaf, which is then not validated.
     ///
     /// # Errors
     ///

@@ -35,5 +35,6 @@ pub use leaf::LeafPathVisitor;
 pub use leaf::LeafPos;
 pub use leaf::LeafValue;
 pub use leaf::LeafVisitor;
+pub use leaf::ObjectVisit;
 pub use ser::*;
 pub(crate) use util::push_comparable_bytes;

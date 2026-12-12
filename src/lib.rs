@@ -94,6 +94,8 @@ pub use core::LeafPos;
 pub use core::LeafValue;
 #[cfg(feature = "databend")]
 pub use core::LeafVisitor;
+#[cfg(feature = "databend")]
+pub use core::ObjectVisit;
 pub use error::Error;
 pub use extension::*;
 #[allow(unused_imports)]

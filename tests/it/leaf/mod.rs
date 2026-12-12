@@ -16,6 +16,7 @@
 
 mod arrays;
 mod differential;
+mod events;
 mod generate;
 mod pos;
 mod reference_codec;
@@ -123,7 +124,7 @@ pub fn jentry_tag(kind: LeafKind) -> u32 {
         LeafKind::False => FALSE_JENTRY,
         LeafKind::True => TRUE_JENTRY,
         LeafKind::String => STRING_TAG,
-        LeafKind::Container => CONTAINER_TAG,
+        LeafKind::Array | LeafKind::Object => CONTAINER_TAG,
         LeafKind::UInt64 | LeafKind::Int64 | LeafKind::Float64 | LeafKind::Decimal => NUMBER_TAG,
         _ => EXTENSION_TAG,
     }
