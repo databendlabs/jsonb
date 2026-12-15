@@ -12,18 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The walk of [`RawJsonb::visit_leaves`], which validates all it visits.
+//! The walks of [`RawJsonb::visit_leaves`], which validates all it visits,
+//! and of [`RawJsonb::visit_leaf_paths`], which reports no values and so does
+//! not check the containers that are leaves.
 
 use super::super::constants::*;
 use super::super::util::decode_str;
-use super::canonical::check_canonical;
-use super::object_values_start;
 use super::pos::scalar_kind;
-use super::read_entry;
 use super::ArrayVisit;
-use super::Entry;
 use super::Leaf;
 use super::LeafKind;
+use super::LeafPathVisitor;
 use super::LeafPos;
 use super::LeafVisitor;
 use super::ObjectVisit;
@@ -32,7 +31,55 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::RawJsonb;
 
-pub(super) fn visit<'a, V: LeafVisitor<'a>>(
+struct Entry<'a> {
+    type_code: u32,
+    payload: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> RawJsonb<'a> {
+    /// Reads the entry whose `JEntry` is at `jentry` and whose payload
+    /// starts at `*offset`, and moves `*offset` past the payload.
+    #[inline]
+    fn read_entry(self, jentry: usize, offset: &mut usize) -> Result<Entry<'a>> {
+        let jentry = self.read_jentry(jentry)?;
+        // No type has this code. It is rejected here, before a visitor is asked
+        // for the node of the entry.
+        if jentry.type_code == JENTRY_TYPE_MASK {
+            return Err(Error::InvalidJsonb);
+        }
+        let start = *offset;
+        let end = start.saturating_add(jentry.length as usize);
+        let payload = self.slice(start..end)?;
+        *offset = end;
+        Ok(Entry {
+            type_code: jentry.type_code,
+            payload,
+            offset: start,
+        })
+    }
+
+    /// Where the values of this object of `len` members start: after the
+    /// header, the `JEntry`s of the keys and of the values, and the keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidJsonb` if a key is not a string.
+    #[inline]
+    fn object_values_start(self, len: usize) -> Result<usize> {
+        let mut start = 4 + 8 * len;
+        for i in 0..len {
+            let key = self.read_jentry(4 + 4 * i)?;
+            if key.type_code != STRING_TAG {
+                return Err(Error::InvalidJsonb);
+            }
+            start = start.saturating_add(key.length as usize);
+        }
+        Ok(start)
+    }
+}
+
+pub(super) fn visit_leaves<'a, V: LeafVisitor<'a>>(
     doc: &'a [u8],
     root: V::Node,
     visitor: &mut V,
@@ -48,7 +95,7 @@ pub(super) fn visit<'a, V: LeafVisitor<'a>>(
 ///
 /// Returns `Error::InvalidJsonb` for a container under the scalar header,
 /// which no encoder writes, and the errors of [`scalar_kind`].
-pub(super) fn scalar_container(raw: RawJsonb<'_>, depth: usize) -> Result<(LeafKind, usize)> {
+fn scalar_container(raw: RawJsonb<'_>, depth: usize) -> Result<(LeafKind, usize)> {
     enter_container(depth)?;
     let jentry = raw.read_jentry(4)?;
     if jentry.type_code == CONTAINER_TAG {
@@ -78,17 +125,17 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
     ) -> Result<()> {
         let depth = enter_container(depth)?;
         let mut key_offset = 4 + 8 * len;
-        let mut value_offset = object_values_start(raw, len)?;
+        let mut value_offset = raw.object_values_start(len)?;
         let mut last_key: Option<&[u8]> = None;
         for i in 0..len {
-            let key = read_entry(raw, 4 + 4 * i, &mut key_offset)?.payload;
+            let key = raw.read_entry(4 + 4 * i, &mut key_offset)?.payload;
             // Lookups search the keys, so they must be in order, each once.
             if last_key.is_some_and(|last| last >= key) {
                 return Err(Error::InvalidJsonb);
             }
             last_key = Some(key);
             let key = decode_str(key)?;
-            let value = read_entry(raw, 4 + 4 * (len + i), &mut value_offset)?;
+            let value = raw.read_entry(4 + 4 * (len + i), &mut value_offset)?;
             let child = self.visitor.member(node, key);
             self.value(value, base, child, depth)?;
         }
@@ -109,7 +156,7 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
         let depth = enter_container(depth)?;
         let mut offset = 4 + 4 * len;
         for i in 0..len {
-            let element = read_entry(raw, 4 + 4 * i, &mut offset)?;
+            let element = raw.read_entry(4 + 4 * i, &mut offset)?;
             let child = self.visitor.element(node, i);
             self.value(element, base, child, depth)?;
         }
@@ -183,4 +230,153 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
     fn leaf(&mut self, node: V::Node, pos: LeafPos) {
         self.visitor.leaf(node, Leaf { pos, doc: self.doc });
     }
+}
+
+fn check_canonical(raw: RawJsonb<'_>, depth: usize) -> Result<()> {
+    let depth = enter_container(depth)?;
+    match raw.read_header(0)? {
+        (ARRAY_CONTAINER_TAG, len) => {
+            let mut offset = 4 + 4 * len;
+            for i in 0..len {
+                check_value(raw.read_entry(4 + 4 * i, &mut offset)?, depth)?;
+            }
+            Ok(())
+        }
+        (OBJECT_CONTAINER_TAG, len) => {
+            let mut key_offset = 4 + 8 * len;
+            let mut value_offset = raw.object_values_start(len)?;
+            let mut last_key: Option<&[u8]> = None;
+            for i in 0..len {
+                let key = raw.read_entry(4 + 4 * i, &mut key_offset)?.payload;
+                if last_key.is_some_and(|last| last >= key) {
+                    return Err(Error::InvalidJsonb);
+                }
+                last_key = Some(key);
+                decode_str(key)?;
+            }
+            for i in 0..len {
+                let value = raw.read_entry(4 + 4 * (len + i), &mut value_offset)?;
+                check_value(value, depth)?;
+            }
+            Ok(())
+        }
+        _ => Err(Error::InvalidJsonb),
+    }
+}
+
+fn check_value(entry: Entry<'_>, depth: usize) -> Result<()> {
+    if entry.type_code == CONTAINER_TAG {
+        check_canonical(RawJsonb::new(entry.payload), depth)
+    } else {
+        scalar_kind(entry.type_code, entry.payload).map(drop)
+    }
+}
+
+pub(super) fn visit_paths<'a, V: LeafPathVisitor<'a>>(
+    raw: RawJsonb<'a>,
+    root: V::Node,
+    visitor: &mut V,
+) -> Result<()> {
+    match raw.read_header(0)? {
+        (SCALAR_CONTAINER_TAG, _) => {
+            scalar_container(raw, 0)?;
+            visitor.path(root);
+            Ok(())
+        }
+        (OBJECT_CONTAINER_TAG, len)
+            if len > 0 && visitor.object(root, len) == ObjectVisit::Members =>
+        {
+            path_object(raw, len, root, 0, visitor)
+        }
+        (ARRAY_CONTAINER_TAG, len)
+            if len > 0 && visitor.array(root, len) == ArrayVisit::Elements =>
+        {
+            path_array(raw, len, root, 0, visitor)
+        }
+        _ => {
+            visitor.path(root);
+            Ok(())
+        }
+    }
+}
+
+/// Walks the object `raw` of `len` members at `node`, nested in `depth`
+/// containers.
+fn path_object<'a, V: LeafPathVisitor<'a>>(
+    raw: RawJsonb<'a>,
+    len: usize,
+    node: V::Node,
+    depth: usize,
+    visitor: &mut V,
+) -> Result<()> {
+    let depth = enter_container(depth)?;
+    let mut key_offset = 4 + 8 * len;
+    let mut value_offset = raw.object_values_start(len)?;
+    for i in 0..len {
+        let key = decode_str(raw.read_entry(4 + 4 * i, &mut key_offset)?.payload)?;
+        let value = raw.read_entry(4 + 4 * (len + i), &mut value_offset)?;
+        check_scalar(&value)?;
+        let child = visitor.member(node, key);
+        path_value(value, child, depth, visitor)?;
+    }
+    visitor.end_object(node);
+    Ok(())
+}
+
+/// Walks the elements of the array `raw`, as [`path_object`] walks members.
+fn path_array<'a, V: LeafPathVisitor<'a>>(
+    raw: RawJsonb<'a>,
+    len: usize,
+    node: V::Node,
+    depth: usize,
+    visitor: &mut V,
+) -> Result<()> {
+    let depth = enter_container(depth)?;
+    let mut offset = 4 + 4 * len;
+    for i in 0..len {
+        let element = raw.read_entry(4 + 4 * i, &mut offset)?;
+        check_scalar(&element)?;
+        let child = visitor.element(node, i);
+        path_value(element, child, depth, visitor)?;
+    }
+    visitor.end_array(node);
+    Ok(())
+}
+
+/// A scalar is validated before its node is asked for, so that an invalid
+/// one adds no path.
+fn check_scalar(entry: &Entry<'_>) -> Result<()> {
+    if entry.type_code != CONTAINER_TAG {
+        scalar_kind(entry.type_code, entry.payload)?;
+    }
+    Ok(())
+}
+
+/// Walks the value `entry` at `node` if it has members or elements to visit,
+/// and reports the path of a leaf otherwise.
+fn path_value<'a, V: LeafPathVisitor<'a>>(
+    entry: Entry<'a>,
+    node: V::Node,
+    depth: usize,
+    visitor: &mut V,
+) -> Result<()> {
+    if entry.type_code == CONTAINER_TAG {
+        enter_container(depth)?;
+        let raw = RawJsonb::new(entry.payload);
+        match raw.read_header(0)? {
+            (OBJECT_CONTAINER_TAG, len)
+                if len > 0 && visitor.object(node, len) == ObjectVisit::Members =>
+            {
+                return path_object(raw, len, node, depth, visitor);
+            }
+            (ARRAY_CONTAINER_TAG, len)
+                if len > 0 && visitor.array(node, len) == ArrayVisit::Elements =>
+            {
+                return path_array(raw, len, node, depth, visitor);
+            }
+            _ => {}
+        }
+    }
+    visitor.path(node);
+    Ok(())
 }
