@@ -74,7 +74,7 @@ impl<'d> Collect<'d> {
     }
 }
 
-impl LeafVisitor for Collect<'_> {
+impl LeafVisitor<'_> for Collect<'_> {
     type Node = usize;
 
     fn member(&mut self, parent: usize, key: &str) -> usize {
@@ -99,7 +99,7 @@ impl LeafVisitor for Collect<'_> {
     }
 }
 
-impl LeafPathVisitor for Collect<'_> {
+impl LeafPathVisitor<'_> for Collect<'_> {
     type Node = usize;
 
     fn member(&mut self, parent: usize, key: &str) -> usize {
@@ -164,8 +164,6 @@ fn expected_leaves(
                 path.pop();
             }
         }
-        // The root has no path to be a leaf at.
-        _ if path.is_empty() => {}
         _ => leaves.push((path.clone(), value.to_vec().unwrap())),
     }
 }
@@ -203,7 +201,7 @@ fn leaves_are_those_of_the_decoded_value() {
 /// default.
 struct Depths(Vec<usize>);
 
-impl LeafVisitor for Depths {
+impl LeafVisitor<'_> for Depths {
     type Node = usize;
 
     fn member(&mut self, parent: usize, _key: &str) -> usize {

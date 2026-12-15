@@ -91,7 +91,7 @@ struct Leaves<'t> {
     leaves: Vec<(u32, LeafPos)>,
 }
 
-impl LeafVisitor for Leaves<'_> {
+impl LeafVisitor<'_> for Leaves<'_> {
     type Node = u32;
 
     fn member(&mut self, parent: u32, key: &str) -> u32 {
@@ -115,7 +115,7 @@ struct Counts<'t> {
     complete: bool,
 }
 
-impl LeafPathVisitor for Counts<'_> {
+impl LeafPathVisitor<'_> for Counts<'_> {
     type Node = Option<u32>;
 
     fn member(&mut self, parent: Option<u32>, key: &str) -> Option<u32> {

@@ -21,6 +21,7 @@ mod generate;
 mod pos;
 mod reference_codec;
 mod reference_walk;
+mod root;
 
 use std::collections::HashMap;
 
@@ -87,15 +88,17 @@ impl Trie {
     }
 }
 
-/// Collects the leaves into a trie, as the virtual column builder does.
+/// Collects the leaves into a trie, as the virtual column builder does. A
+/// root that is a leaf has no path, and is kept apart.
 pub struct Leaves<'t> {
     pub trie: &'t mut Trie,
     pub arrays: ArrayVisit,
+    pub root: Option<LeafPos>,
     /// The path id and the position of each leaf.
     pub leaves: Vec<(u32, LeafPos)>,
 }
 
-impl LeafVisitor for Leaves<'_> {
+impl LeafVisitor<'_> for Leaves<'_> {
     type Node = u32;
 
     fn member(&mut self, parent: u32, key: &str) -> u32 {
@@ -111,6 +114,10 @@ impl LeafVisitor for Leaves<'_> {
     }
 
     fn leaf(&mut self, node: u32, leaf: Leaf<'_>) {
+        if node == ROOT {
+            self.root = Some(leaf.pos());
+            return;
+        }
         let path = self.trie.ensure_path_id(node);
         self.leaves.push((path, leaf.pos()));
     }
@@ -152,7 +159,7 @@ impl Counts<'_> {
     }
 }
 
-impl LeafPathVisitor for Counts<'_> {
+impl LeafPathVisitor<'_> for Counts<'_> {
     type Node = Option<u32>;
 
     fn member(&mut self, parent: Option<u32>, key: &str) -> Option<u32> {
@@ -168,6 +175,10 @@ impl LeafPathVisitor for Counts<'_> {
     }
 
     fn path(&mut self, node: Option<u32>) {
+        // A root that is a leaf has no path to count.
+        if node == Some(ROOT) {
+            return;
+        }
         let (counts, complete) = (&mut self.counts, &mut self.complete);
         reference_walk::count_path(node, self.trie, counts, complete, self.max_paths);
     }

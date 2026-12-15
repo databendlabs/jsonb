@@ -58,8 +58,10 @@ pub enum ArrayVisit {
     Elements,
 }
 
-/// Receives the leaves of [`RawJsonb::visit_leaves`].
-pub trait LeafVisitor {
+/// Receives the leaves of [`RawJsonb::visit_leaves`]. `'a` is the lifetime of
+/// the bytes that are visited, so that a visitor can keep the keys and the
+/// leaves it is given.
+pub trait LeafVisitor<'a> {
     /// A place on a path, such as a node of a trie. The visit starts at the
     /// node it is given for the root.
     type Node: Copy;
@@ -71,7 +73,7 @@ pub trait LeafVisitor {
     }
 
     /// The node of the member `key` of the object at `parent`.
-    fn member(&mut self, parent: Self::Node, key: &str) -> Self::Node;
+    fn member(&mut self, parent: Self::Node, key: &'a str) -> Self::Node;
 
     /// The members of the object at `node`, which [`LeafVisitor::object`]
     /// chose to visit, have all been visited, with all that is in them.
@@ -94,13 +96,14 @@ pub trait LeafVisitor {
     /// chose to visit, have all been visited, with all that is in them.
     fn end_array(&mut self, _node: Self::Node) {}
 
-    /// A leaf at `node`.
-    fn leaf(&mut self, node: Self::Node, leaf: Leaf<'_>);
+    /// A leaf at `node`. The root is a leaf at the node that the visit
+    /// started at if it is a scalar, is empty, or is had as a leaf.
+    fn leaf(&mut self, node: Self::Node, leaf: Leaf<'a>);
 }
 
 /// Receives the paths of [`RawJsonb::visit_leaf_paths`]. Its methods are
 /// those of [`LeafVisitor`], with [`LeafPathVisitor::path`] for a leaf.
-pub trait LeafPathVisitor {
+pub trait LeafPathVisitor<'a> {
     /// See [`LeafVisitor::Node`].
     type Node: Copy;
 
@@ -110,7 +113,7 @@ pub trait LeafPathVisitor {
     }
 
     /// See [`LeafVisitor::member`].
-    fn member(&mut self, parent: Self::Node, key: &str) -> Self::Node;
+    fn member(&mut self, parent: Self::Node, key: &'a str) -> Self::Node;
 
     /// See [`LeafVisitor::end_object`].
     fn end_object(&mut self, _node: Self::Node) {}
@@ -128,7 +131,8 @@ pub trait LeafPathVisitor {
     /// See [`LeafVisitor::end_array`].
     fn end_array(&mut self, _node: Self::Node) {}
 
-    /// There is a leaf at `node`.
+    /// There is a leaf at `node`, which is the node that the visit started
+    /// at if the root is a leaf.
     fn path(&mut self, node: Self::Node);
 }
 
@@ -180,7 +184,7 @@ fn object_values_start(raw: RawJsonb<'_>, len: usize) -> Result<usize> {
     Ok(start)
 }
 
-impl RawJsonb<'_> {
+impl<'a> RawJsonb<'a> {
     /// Visits each leaf under the root, validating everything on the way:
     /// the leaves are the scalars, the empty objects and arrays, and the
     /// objects and arrays that the visitor chooses to have as leaves. By
@@ -191,8 +195,8 @@ impl RawJsonb<'_> {
     /// the way and a [`Leaf`] that says where the value is. It is also told
     /// when the members of an object and the elements of an array end.
     ///
-    /// A root that is a scalar or is empty has no leaves. Neither has a root
-    /// that the visitor has as a leaf, which is then not validated.
+    /// The root is a value as any other: if it is a scalar, is empty, or is
+    /// had as a leaf by the visitor, it is the one leaf, at the node `root`.
     ///
     /// # Errors
     ///
@@ -212,7 +216,7 @@ impl RawJsonb<'_> {
     /// /// Counts the leaves at each depth.
     /// struct Depths(Vec<usize>);
     ///
-    /// impl LeafVisitor for Depths {
+    /// impl LeafVisitor<'_> for Depths {
     ///     type Node = usize;
     ///
     ///     fn member(&mut self, parent: usize, _key: &str) -> usize {
@@ -230,19 +234,19 @@ impl RawJsonb<'_> {
     /// jsonb.as_raw().visit_leaves(0, &mut depths).unwrap();
     /// assert_eq!(depths.0, [0, 1, 2]);
     /// ```
-    pub fn visit_leaves<V: LeafVisitor>(&self, root: V::Node, visitor: &mut V) -> Result<()> {
+    pub fn visit_leaves<V: LeafVisitor<'a>>(&self, root: V::Node, visitor: &mut V) -> Result<()> {
         walk::visit(self.data, root, visitor)
     }
 
-    /// Visits the path of each leaf under the root object, as
-    /// [`RawJsonb::visit_leaves`] does, but checks less: object keys may be
-    /// in any order, and an array that is a leaf is not read past its header.
+    /// Visits the path of each leaf, as [`RawJsonb::visit_leaves`] does, but
+    /// checks less: object keys may be in any order, and an array or object
+    /// that is a leaf is not read past its header.
     ///
     /// # Errors
     ///
     /// Returns an error for a scalar or a key that an encoder does not write,
     /// for entries outside the data, and for more than 512 nested containers.
-    pub fn visit_leaf_paths<V: LeafPathVisitor>(
+    pub fn visit_leaf_paths<V: LeafPathVisitor<'a>>(
         &self,
         root: V::Node,
         visitor: &mut V,

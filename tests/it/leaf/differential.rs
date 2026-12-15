@@ -49,21 +49,30 @@ fn check_leaves(row: &[u8]) -> bool {
     let mut visitor = Leaves {
         trie: &mut trie,
         arrays: ArrayVisit::Leaf,
+        root: None,
         leaves: Vec::new(),
     };
     let ok = RawJsonb::new(row).visit_leaves(ROOT, &mut visitor).is_ok();
+    let root = visitor.root;
     let positions = visitor.leaves;
     let leaves: Vec<RawLeaf> = positions
         .iter()
         .map(|(path, pos)| (*path, jentry_tag(pos.kind()), pos.offset(), pos.len()))
         .collect();
 
-    assert_eq!(ok, expected_ok, "{row:?}");
+    if row.first().is_some_and(|byte| byte & 0xE0 == 0x80) {
+        // The reference skips a root array. The visitor has it as a leaf,
+        // which it validates.
+        assert!(expected_ok || !ok, "{row:?}");
+        assert_eq!(ok, root.is_some(), "{row:?}");
+    } else {
+        assert_eq!(ok, expected_ok, "{row:?}");
+    }
     // On an error both have reported the leaves before it.
     assert_eq!(leaves, expected, "{row:?}");
     assert_eq!(trie.nodes(), expected_trie.nodes(), "{row:?}");
     // Every leaf decodes, and is written as a value that reads the same.
-    for (_, pos) in &positions {
+    for pos in positions.iter().map(|(_, pos)| pos).chain(&root) {
         pos.value(row).unwrap();
         let mut out = Vec::new();
         pos.write_jsonb_to(row, &mut out).unwrap();
@@ -213,9 +222,9 @@ fn bytes_that_no_encoder_writes() {
             false,
         ),
         (
-            "a root array of anything",
+            "a root array of anything, which the reference skips",
             jsonb(&[ARRAY | 1, 0x7000_0003], b"xyz"),
-            true,
+            false,
         ),
         ("a root scalar", scalar.clone(), true),
         (

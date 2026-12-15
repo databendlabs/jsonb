@@ -129,7 +129,7 @@ impl<'d> Rebuild<'d> {
     }
 }
 
-impl LeafVisitor for Rebuild<'_> {
+impl LeafVisitor<'_> for Rebuild<'_> {
     type Node = ();
 
     fn object(&mut self, _node: (), len: usize) -> ObjectVisit {
@@ -163,11 +163,18 @@ impl LeafVisitor for Rebuild<'_> {
         let raw = RawJsonb::new(&bytes);
         assert_eq!(leaf.kind() == LeafKind::Array, raw.is_array().unwrap());
         assert_eq!(leaf.kind() == LeafKind::Object, raw.is_object().unwrap());
+        // An array or object that is not empty is a leaf by the policy.
+        let empty = match raw.to_value().unwrap() {
+            Value::Array(elements) => elements.is_empty(),
+            Value::Object(members) => members.is_empty(),
+            _ => false,
+        };
+        assert_eq!(leaf.pos().is_empty_container(), empty);
         self.leaf(bytes);
     }
 }
 
-impl LeafPathVisitor for Rebuild<'_> {
+impl LeafPathVisitor<'_> for Rebuild<'_> {
     type Node = ();
 
     fn object(&mut self, _node: (), len: usize) -> ObjectVisit {
@@ -224,12 +231,9 @@ fn expected(value: &Value<'_>, policy: Policy, bytes: bool) -> Tree {
     }
 }
 
-/// The root is reported only if it is visited by what is in it.
+/// The root is a value as any other.
 fn expected_root(value: &Value<'_>, policy: Policy, bytes: bool) -> Option<Tree> {
-    match expected(value, policy, bytes) {
-        Tree::Leaf(_) => None,
-        tree => Some(tree),
-    }
+    Some(expected(value, policy, bytes))
 }
 
 #[test]
@@ -268,10 +272,10 @@ fn an_object_can_be_a_leaf() {
         objects: 1,
         arrays: usize::MAX,
     };
-    // The root has two members, so it is a leaf, with no path to be at.
+    // The root has two members, so it is a leaf.
     let mut rebuild = Rebuild::new(doc.as_ref(), policy);
     doc.as_raw().visit_leaves((), &mut rebuild).unwrap();
-    assert_eq!(rebuild.root, None);
+    assert_eq!(rebuild.root, Some(Tree::Leaf(doc.to_vec())));
 
     let leaf = |json: &str| Tree::Leaf(json.parse::<OwnedJsonb>().unwrap().to_vec());
     let doc: OwnedJsonb = r#"{"a":{"b":1,"c":{"d":2}}}"#.parse().unwrap();

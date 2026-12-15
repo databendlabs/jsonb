@@ -32,6 +32,7 @@ fn positions(doc: &[u8]) -> Vec<LeafPos> {
     let mut visitor = Leaves {
         trie: &mut trie,
         arrays: ArrayVisit::Leaf,
+        root: None,
         leaves: Vec::new(),
     };
     RawJsonb::new(doc).visit_leaves(ROOT, &mut visitor).unwrap();

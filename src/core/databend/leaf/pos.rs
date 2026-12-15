@@ -68,6 +68,8 @@ pub enum LeafValue<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeafPos {
     kind: LeafKind,
+    /// Whether this is an array or an object with nothing in it.
+    empty_container: bool,
     len: u32,
     offset: usize,
 }
@@ -77,7 +79,20 @@ impl LeafPos {
         // A payload is a member of a container, whose `JEntry` holds its
         // length in 28 bits.
         let len = len as u32;
-        Self { kind, len, offset }
+        Self {
+            kind,
+            empty_container: false,
+            len,
+            offset,
+        }
+    }
+
+    /// An array or an object, which is `empty` if it has nothing in it.
+    pub(super) fn container(kind: LeafKind, offset: usize, len: usize, empty: bool) -> Self {
+        Self {
+            empty_container: empty,
+            ..Self::new(kind, offset, len)
+        }
     }
 
     pub fn kind(&self) -> LeafKind {
@@ -97,6 +112,40 @@ impl LeafPos {
     /// Whether the payload is empty, as for null, booleans and `""`.
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// Whether the leaf is an array or an object with nothing in it. An
+    /// array or object that is not empty is a leaf because the visitor chose
+    /// to have it as one.
+    pub fn is_empty_container(&self) -> bool {
+        self.empty_container
+    }
+
+    /// The width in bits of the type that a decimal is stored as: 64, 128
+    /// or 256. `None` if the leaf is not a decimal.
+    ///
+    /// [`LeafPos::value`] gives a wider decimal, or a `Float64`, for one
+    /// that is out of the range of the type it is stored as, which older
+    /// writers stored.
+    pub fn decimal_bits(&self) -> Option<u32> {
+        // The payload is the type of the number, the value, a byte of
+        // precision in the deprecated formats, and the scale.
+        match (self.kind, self.len) {
+            (LeafKind::Decimal, 10) => Some(64),
+            (LeafKind::Decimal, 18 | 19) => Some(128),
+            (LeafKind::Decimal, 34 | 35) => Some(256),
+            _ => None,
+        }
+    }
+
+    /// The scale of a decimal, read from `buf` as in [`LeafPos::value`]
+    /// without decoding the value. `None` if the leaf is not a decimal or is
+    /// outside `buf`.
+    pub fn decimal_scale(&self, buf: &[u8]) -> Option<u8> {
+        if self.kind != LeafKind::Decimal {
+            return None;
+        }
+        self.payload(buf).ok()?.last().copied()
     }
 
     /// The same leaf in a buffer that holds the visited bytes at `base`.
@@ -209,6 +258,11 @@ impl<'a> Leaf<'a> {
     /// Decodes the leaf; see [`LeafPos::value`].
     pub fn value(&self) -> Result<LeafValue<'a>> {
         self.pos.value(self.doc)
+    }
+
+    /// The scale of a decimal; see [`LeafPos::decimal_scale`].
+    pub fn decimal_scale(&self) -> Option<u8> {
+        self.pos.decimal_scale(self.doc)
     }
 }
 

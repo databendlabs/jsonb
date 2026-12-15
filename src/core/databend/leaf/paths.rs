@@ -29,13 +29,17 @@ use crate::constants::enter_container;
 use crate::error::Result;
 use crate::RawJsonb;
 
-pub(super) fn visit<V: LeafPathVisitor>(
-    raw: RawJsonb<'_>,
+pub(super) fn visit<'a, V: LeafPathVisitor<'a>>(
+    raw: RawJsonb<'a>,
     root: V::Node,
     visitor: &mut V,
 ) -> Result<()> {
     match raw.read_header(0)? {
-        (SCALAR_CONTAINER_TAG, _) => scalar_container(raw, 0).map(drop),
+        (SCALAR_CONTAINER_TAG, _) => {
+            scalar_container(raw, 0)?;
+            visitor.path(root);
+            Ok(())
+        }
         (OBJECT_CONTAINER_TAG, len)
             if len > 0 && visitor.object(root, len) == ObjectVisit::Members =>
         {
@@ -46,14 +50,17 @@ pub(super) fn visit<V: LeafPathVisitor>(
         {
             array(raw, len, root, 0, visitor)
         }
-        _ => Ok(()),
+        _ => {
+            visitor.path(root);
+            Ok(())
+        }
     }
 }
 
 /// Walks the object `raw` of `len` members at `node`, nested in `depth`
 /// containers.
-fn object<V: LeafPathVisitor>(
-    raw: RawJsonb<'_>,
+fn object<'a, V: LeafPathVisitor<'a>>(
+    raw: RawJsonb<'a>,
     len: usize,
     node: V::Node,
     depth: usize,
@@ -74,8 +81,8 @@ fn object<V: LeafPathVisitor>(
 }
 
 /// Walks the elements of the array `raw`, as [`object`] walks members.
-fn array<V: LeafPathVisitor>(
-    raw: RawJsonb<'_>,
+fn array<'a, V: LeafPathVisitor<'a>>(
+    raw: RawJsonb<'a>,
     len: usize,
     node: V::Node,
     depth: usize,
@@ -104,8 +111,8 @@ fn check_scalar(entry: &Entry<'_>) -> Result<()> {
 
 /// Walks the value `entry` at `node` if it has members or elements to visit,
 /// and reports the path of a leaf otherwise.
-fn value<V: LeafPathVisitor>(
-    entry: Entry<'_>,
+fn value<'a, V: LeafPathVisitor<'a>>(
+    entry: Entry<'a>,
     node: V::Node,
     depth: usize,
     visitor: &mut V,

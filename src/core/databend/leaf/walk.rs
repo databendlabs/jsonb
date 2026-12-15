@@ -32,24 +32,12 @@ use crate::error::Error;
 use crate::error::Result;
 use crate::RawJsonb;
 
-pub(super) fn visit<V: LeafVisitor>(doc: &[u8], root: V::Node, visitor: &mut V) -> Result<()> {
-    let raw = RawJsonb::new(doc);
-    let mut walk = Walk { doc, visitor };
-    match raw.read_header(0)? {
-        (SCALAR_CONTAINER_TAG, _) => scalar_container(raw, 0).map(drop),
-        // A root that is a leaf has no path to report it at.
-        (OBJECT_CONTAINER_TAG, len)
-            if len > 0 && walk.visitor.object(root, len) == ObjectVisit::Members =>
-        {
-            walk.object(raw, 0, len, root, 0)
-        }
-        (ARRAY_CONTAINER_TAG, len)
-            if len > 0 && walk.visitor.array(root, len) == ArrayVisit::Elements =>
-        {
-            walk.array(raw, 0, len, root, 0)
-        }
-        _ => Ok(()),
-    }
+pub(super) fn visit<'a, V: LeafVisitor<'a>>(
+    doc: &'a [u8],
+    root: V::Node,
+    visitor: &mut V,
+) -> Result<()> {
+    Walk { doc, visitor }.container(doc, 0, root, 0)
 }
 
 /// Validates the scalar under the scalar header of `raw`, which is nested in
@@ -77,7 +65,7 @@ struct Walk<'a, 'v, V> {
     visitor: &'v mut V,
 }
 
-impl<'a, V: LeafVisitor> Walk<'a, '_, V> {
+impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
     /// Walks the object `raw` of `len` members, which is at `base` in the
     /// document and at `node`, nested in `depth` containers.
     fn object(
@@ -135,15 +123,29 @@ impl<'a, V: LeafVisitor> Walk<'a, '_, V> {
         let offset = base + entry.offset;
         if entry.type_code != CONTAINER_TAG {
             let kind = scalar_kind(entry.type_code, entry.payload)?;
-            self.leaf(node, kind, offset, entry.payload.len());
+            self.leaf(node, LeafPos::new(kind, offset, entry.payload.len()));
             return Ok(());
         }
-        let raw = RawJsonb::new(entry.payload);
+        self.container(entry.payload, offset, node, depth)
+    }
+
+    /// Visits the value under the header of `payload`, which is at `offset`
+    /// in the document and nested in `depth` containers: the root, or a
+    /// value that is not stored as a scalar.
+    fn container(
+        &mut self,
+        payload: &'a [u8],
+        offset: usize,
+        node: V::Node,
+        depth: usize,
+    ) -> Result<()> {
+        let raw = RawJsonb::new(payload);
         match raw.read_header(0)? {
-            // A scalar under a header of its own, which no encoder nests.
+            // A scalar under a header of its own, as the root is. No encoder
+            // nests one.
             (SCALAR_CONTAINER_TAG, _) => {
                 let (kind, len) = scalar_container(raw, depth)?;
-                self.leaf(node, kind, offset + 8, len);
+                self.leaf(node, LeafPos::new(kind, offset + 8, len));
                 Ok(())
             }
             (OBJECT_CONTAINER_TAG, len)
@@ -156,22 +158,29 @@ impl<'a, V: LeafVisitor> Walk<'a, '_, V> {
             {
                 self.array(raw, offset, len, node, depth)
             }
-            (header, _) => {
+            (header, len) => {
                 check_canonical(raw, depth)?;
                 let kind = if header == ARRAY_CONTAINER_TAG {
                     LeafKind::Array
                 } else {
                     LeafKind::Object
                 };
-                self.leaf(node, kind, offset, entry.payload.len());
+                // A nested payload has its length in the 28 bits of a
+                // `JEntry`, but the root is as long as the document.
+                if u32::try_from(payload.len()).is_err() {
+                    return Err(Error::InvalidJsonb);
+                }
+                self.leaf(
+                    node,
+                    LeafPos::container(kind, offset, payload.len(), len == 0),
+                );
                 Ok(())
             }
         }
     }
 
     #[inline]
-    fn leaf(&mut self, node: V::Node, kind: LeafKind, offset: usize, len: usize) {
-        let pos = LeafPos::new(kind, offset, len);
+    fn leaf(&mut self, node: V::Node, pos: LeafPos) {
         self.visitor.leaf(node, Leaf { pos, doc: self.doc });
     }
 }
