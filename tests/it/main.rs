@@ -21,6 +21,7 @@ mod json_text;
 mod jsonpath;
 mod jsonpath_parser;
 mod keypath_parser;
+mod leaf;
 mod malformed;
 mod number;
 mod parser;
