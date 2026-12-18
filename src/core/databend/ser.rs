@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::borrow::Cow;
-
 use byteorder::BigEndian;
 use byteorder::WriteBytesExt;
 use serde::ser;
@@ -33,7 +31,6 @@ use crate::core::RawEntry;
 use crate::error::*;
 use crate::extension::ExtensionValue;
 use crate::number::Number;
-use crate::parser::JsonAst;
 use crate::value::Object;
 use crate::value::Value;
 use crate::Error;
@@ -1003,125 +1000,6 @@ impl<'a> Encoder<'a> {
     /// Encodes a date, timestamp or interval and returns its `JEntry`.
     fn encode_extension(&mut self, value: ExtensionValue) -> Result<JEntry> {
         JEntry::make_extension_jentry(value.compact_encode(&mut self.base_encoder.buf)?)
-    }
-}
-
-/// `JsonAstEncoder` for serializing JsonAst types to `JSONB` binary format.
-/// Similar to `Encoder` but works with `JsonAst` instead of `Value` types.
-/// Uses `BaseEncoder` for common buffer management operations.
-pub(crate) struct JsonAstEncoder<'a> {
-    base_encoder: BaseEncoder<'a>,
-}
-
-impl<'a> JsonAstEncoder<'a> {
-    /// Creates a new `JsonAstEncoder` with the given buffer.
-    pub(crate) fn new(buf: &'a mut Vec<u8>) -> JsonAstEncoder<'a> {
-        let base_encoder = BaseEncoder::new(buf);
-        Self { base_encoder }
-    }
-
-    /// Encodes a `JsonAst` into `JSONB` binary format.
-    /// Dispatches to the appropriate encoding method based on the value type.
-    ///
-    /// # Errors
-    ///
-    /// Returns `Error::ValueTooLarge` if a string, binary value, nested
-    /// container, or element count exceeds the JSONB length fields.
-    pub(crate) fn encode(&mut self, value: &JsonAst<'a>) -> Result<()> {
-        match value {
-            JsonAst::Array(array) => self.encode_array(array),
-            JsonAst::Object(obj) => self.encode_object(obj),
-            _ => self.encode_scalar(value),
-        }?;
-        Ok(())
-    }
-
-    /// Encodes a scalar JsonAst (null, bool, number, or string).
-    /// Returns the total length of the encoded scalar.
-    fn encode_scalar(&mut self, value: &JsonAst<'a>) -> Result<usize> {
-        let (mut scalar_len, mut jentry_index) = self.base_encoder.encode_scalar_header();
-
-        let jentry = self.encode_value(value)?;
-        scalar_len += jentry.length as usize;
-        self.base_encoder.replace_jentry(jentry, &mut jentry_index);
-
-        Ok(scalar_len)
-    }
-
-    /// Encodes an array of `JsonAst` values.
-    /// Returns the total length of the encoded array.
-    fn encode_array(&mut self, values: &[JsonAst<'a>]) -> Result<usize> {
-        let (mut array_len, mut jentry_index) =
-            self.base_encoder.encode_array_header(values.len())?;
-
-        // encode all values
-        for value in values.iter() {
-            let jentry = self.encode_value(value)?;
-            array_len += jentry.length as usize;
-            self.base_encoder.replace_jentry(jentry, &mut jentry_index);
-        }
-
-        Ok(array_len)
-    }
-
-    /// Encodes an object of `JsonAst` values (vector of key-value pairs).
-    /// Returns the total length of the encoded object.
-    fn encode_object(&mut self, obj: &[(Cow<'a, str>, JsonAst<'a>, usize)]) -> Result<usize> {
-        let (mut object_len, mut jentry_index) =
-            self.base_encoder.encode_object_header(obj.len())?;
-
-        // encode all keys first
-        for (key, _, _) in obj.iter() {
-            let len = key.len();
-            let jentry = JEntry::make_string_jentry(len)?;
-            object_len += len;
-            self.base_encoder.buf.extend_from_slice(key.as_bytes());
-            self.base_encoder.replace_jentry(jentry, &mut jentry_index);
-        }
-        // encode all values
-        for (_, value, _) in obj.iter() {
-            let jentry = self.encode_value(value)?;
-            object_len += jentry.length as usize;
-            self.base_encoder.replace_jentry(jentry, &mut jentry_index);
-        }
-
-        Ok(object_len)
-    }
-
-    /// Encodes a single `JsonAst` value and returns its `JEntry`.
-    /// The `JEntry` contains metadata about the encoded value.
-    fn encode_value(&mut self, value: &JsonAst<'a>) -> Result<JEntry> {
-        let jentry = match value {
-            JsonAst::Null => JEntry::make_null_jentry(),
-            JsonAst::Bool(v) => {
-                if *v {
-                    JEntry::make_true_jentry()
-                } else {
-                    JEntry::make_false_jentry()
-                }
-            }
-            JsonAst::Number(v) => {
-                JEntry::make_number_jentry(v.compact_encode(&mut self.base_encoder.buf)?)?
-            }
-            JsonAst::String(s) => {
-                // Check the length before copying a possibly huge payload.
-                let jentry = JEntry::make_string_jentry(s.len())?;
-                self.base_encoder
-                    .buf
-                    .extend_from_slice(s.as_ref().as_bytes());
-                jentry
-            }
-            JsonAst::Array(array) => {
-                let len = self.encode_array(array)?;
-                JEntry::make_container_jentry(len)?
-            }
-            JsonAst::Object(obj) => {
-                let len = self.encode_object(obj)?;
-                JEntry::make_container_jentry(len)?
-            }
-        };
-
-        Ok(jentry)
     }
 }
 

@@ -81,6 +81,18 @@ mod util;
 mod value;
 
 #[cfg(feature = "databend")]
+pub use core::value_writer::write_jsonb_to;
+#[cfg(feature = "databend")]
+pub use core::value_writer::DuplicateKeyPolicy;
+#[cfg(feature = "databend")]
+pub use core::value_writer::ObjectTemplate;
+#[cfg(feature = "databend")]
+pub use core::value_writer::ObjectWriter;
+#[cfg(feature = "databend")]
+pub use core::value_writer::ValueWriter;
+#[cfg(feature = "databend")]
+pub use core::value_writer::JSONB_NULL;
+#[cfg(feature = "databend")]
 pub use core::ArrayVisit;
 #[cfg(feature = "databend")]
 pub use core::Leaf;
@@ -97,6 +109,8 @@ pub use core::LeafVisitor;
 #[cfg(feature = "databend")]
 pub use core::ObjectVisit;
 pub use error::Error;
+/// The signed 256-bit integer used by [`Decimal256`].
+pub use ethnum::i256;
 pub use extension::*;
 #[allow(unused_imports)]
 pub use from::*;

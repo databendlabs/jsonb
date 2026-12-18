@@ -21,7 +21,9 @@ mod jentry;
 mod json_writer;
 mod leaf;
 mod ser;
+mod text_writer;
 mod util;
+pub(crate) mod value_writer;
 
 pub(crate) use builder::*;
 pub use de::*;
@@ -37,4 +39,5 @@ pub use leaf::LeafValue;
 pub use leaf::LeafVisitor;
 pub use leaf::ObjectVisit;
 pub use ser::*;
+pub(crate) use text_writer::*;
 pub(crate) use util::push_comparable_bytes;
