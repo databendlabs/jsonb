@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+mod append_lookups;
 mod decode;
 mod encode;
 mod functions;
@@ -25,3 +26,5 @@ mod number;
 mod parser;
 mod parser_owned;
 mod util;
+#[cfg(feature = "databend")]
+mod write_jsonb;

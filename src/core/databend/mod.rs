@@ -22,6 +22,7 @@ mod json_writer;
 mod ser;
 mod text_writer;
 mod util;
+pub(crate) mod value_writer;
 
 pub(crate) use builder::*;
 pub use de::*;

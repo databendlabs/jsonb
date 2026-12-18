@@ -190,7 +190,7 @@ impl<'a> RawJsonb<'a> {
 
     pub(crate) fn get_object_value_by_key_name(
         &self,
-        key_name: &Cow<'a, str>,
+        key_name: &str,
         eq_func: impl Fn(&[u8], &[u8]) -> bool,
     ) -> Result<Option<JsonbItem<'a>>> {
         let (header_type, length) = self.read_header(0)?;

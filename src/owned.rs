@@ -135,8 +135,9 @@ impl OwnedJsonb {
     pub fn build_array<'a>(
         raw_jsonbs: impl IntoIterator<Item = RawJsonb<'a>>,
     ) -> Result<OwnedJsonb> {
-        let mut builder = ArrayBuilder::new();
-        for raw_jsonb in raw_jsonbs.into_iter() {
+        let raw_jsonbs = raw_jsonbs.into_iter();
+        let mut builder = ArrayBuilder::with_capacity(raw_jsonbs.size_hint().0);
+        for raw_jsonb in raw_jsonbs {
             builder.push_raw_jsonb(raw_jsonb);
         }
         builder.build()
@@ -195,8 +196,9 @@ impl OwnedJsonb {
     pub fn build_object<'a, K: AsRef<str>>(
         items: impl IntoIterator<Item = (K, RawJsonb<'a>)>,
     ) -> Result<OwnedJsonb> {
-        let mut kvs = Vec::new();
-        for (key, val) in items.into_iter() {
+        let items = items.into_iter();
+        let mut kvs = Vec::with_capacity(items.size_hint().0);
+        for (key, val) in items {
             kvs.push((key, val));
         }
         let mut builder = ObjectBuilder::new();

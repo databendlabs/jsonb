@@ -16,6 +16,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::core::value_writer::append_object_entries;
 use crate::core::ArrayBuilder;
 use crate::core::JsonbItem;
 use crate::core::ObjectBuilder;
@@ -154,6 +155,68 @@ impl RawJsonb<'_> {
             }
             None => Ok(None),
         }
+    }
+
+    /// Appends the value of each member of a JSONB object to `out`, as a
+    /// JSONB value of its own, and calls `on_entry` with the key and the
+    /// length of `out` after each one. Members come in key order.
+    ///
+    /// This is [`RawJsonb::object_each`] writing into a caller's buffers, such
+    /// as the data of a column builder whose offsets `on_entry` pushes along
+    /// with the key, instead of allocating a key and a value per member. The
+    /// appended values are the same bytes `object_each` returns.
+    ///
+    /// The whole input is checked before anything is written, whatever its
+    /// type: its structure and nesting depth, as
+    /// [`ValueWriter::raw`](crate::ValueWriter::raw) checks embedded JSONB,
+    /// and also that every number and extension value decodes, every string
+    /// and key is UTF-8, and the keys of every object are in strictly
+    /// increasing byte order. `object_each` copies values it does not decode
+    /// unchecked, so it accepts some input this function rejects.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(Some(len))` - The `len` members were appended.
+    /// * `Ok(None)` - The input is not an object. `out` is unchanged.
+    /// * `Err(Error)` - The JSONB data is invalid. `out` is unchanged and
+    ///   `on_entry` was not called.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use jsonb::OwnedJsonb;
+    /// use jsonb::RawJsonb;
+    ///
+    /// let obj_jsonb = r#"{"b": [1], "a": "x"}"#.parse::<OwnedJsonb>().unwrap();
+    /// let mut data = Vec::new();
+    /// let mut entries = Vec::new();
+    /// let mut start = 0;
+    /// let len = obj_jsonb
+    ///     .as_raw()
+    ///     .object_each_to(&mut data, |key, end| {
+    ///         entries.push((key.to_string(), start..end));
+    ///         start = end;
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(len, Some(2));
+    /// let entries: Vec<(String, String)> = entries
+    ///     .into_iter()
+    ///     .map(|(key, range)| (key, RawJsonb::new(&data[range]).to_string()))
+    ///     .collect();
+    /// assert_eq!(
+    ///     entries,
+    ///     [("a".to_string(), r#""x""#.to_string()), ("b".to_string(), "[1]".to_string())]
+    /// );
+    ///
+    /// let arr_jsonb = "[1, 2]".parse::<OwnedJsonb>().unwrap();
+    /// assert_eq!(arr_jsonb.as_raw().object_each_to(&mut data, |_, _| {}).unwrap(), None);
+    /// ```
+    pub fn object_each_to(
+        &self,
+        out: &mut Vec<u8>,
+        on_entry: impl FnMut(&str, usize),
+    ) -> Result<Option<usize>> {
+        append_object_entries(*self, out, on_entry)
     }
 
     /// Inserts or updates a key-value pair in a JSONB object.
