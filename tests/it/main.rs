@@ -23,4 +23,5 @@ mod keypath_parser;
 mod malformed;
 mod number;
 mod parser;
+mod parser_owned;
 mod util;

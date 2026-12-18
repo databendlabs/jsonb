@@ -30,6 +30,11 @@ pub(crate) fn append_or_restore(
     result
 }
 
+// Decoding of `\uXXXX` escapes, the `HEX` table with `decode_hex_val` and
+// `decode_hex_escape`, is adapted from json-deserializer 0.4.4
+// (`src/string.rs`), https://github.com/jorgecarleitao/json-deserializer, by
+// Jorge Leitao, licensed under Apache-2.0. The names of the escape errors in
+// `ParseErrorCode` come from its `Error`.
 #[allow(clippy::zero_prefixed_literal)]
 static HEX: [u8; 256] = {
     const __: u8 = 255; // not a hex digit
@@ -54,29 +59,106 @@ static HEX: [u8; 256] = {
     ]
 };
 
-pub fn parse_string(mut data: &[u8], len: usize, idx: &mut usize) -> Result<String, Error> {
+/// The escape sequences that a string accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Escapes {
+    /// Those of RFC 8259, and `\u{XXXX}`.
+    Standard,
+    /// Also `\'`, as the extended syntax of JSON text accepts in a string
+    /// of either quote.
+    Extended,
+}
+
+pub fn parse_string(data: &[u8], len: usize, idx: &mut usize) -> Result<String, Error> {
+    parse_string_with(data, len, Escapes::Standard, idx)
+}
+
+/// Decodes `data`, the text of a string between its quotes, of about `len`
+/// bytes once decoded. `idx` is the offset of `data` in the input, and moves
+/// past the bytes read.
+pub(crate) fn parse_string_with(
+    data: &[u8],
+    len: usize,
+    escapes: Escapes,
+    idx: &mut usize,
+) -> Result<String, Error> {
+    let start = *idx;
     let mut buf = Vec::with_capacity(len);
-    let mut str_buf = String::with_capacity(4);
-    while !data.is_empty() {
+    unescape_into(data, escapes, idx, &mut buf)?;
+    String::from_utf8(buf).map_err(|_| invalid_source_utf8(data, start))
+}
+
+/// Decodes `data`, the text of a string between its quotes, and appends the
+/// result to `buf`, which must then hold valid UTF-8 from where it started.
+///
+/// # Errors
+///
+/// As `parse_string`: a syntax error at `idx` for an invalid escape or for
+/// invalid UTF-8; `buf` may then hold part of the string.
+pub(crate) fn unescape_str_into(
+    data: &[u8],
+    escapes: Escapes,
+    idx: &mut usize,
+    buf: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let source_start = *idx;
+    let start = buf.len();
+    buf.reserve(data.len());
+    unescape_into(data, escapes, idx, buf)?;
+    std::str::from_utf8(&buf[start..])
+        .map(|_| ())
+        .map_err(|_| invalid_source_utf8(data, source_start))
+}
+
+#[cold]
+fn invalid_source_utf8(data: &[u8], start: usize) -> Error {
+    // Escapes contain only ASCII and produce valid UTF-8. Only copied source
+    // bytes can be invalid; decoded offsets would be wrong after an escape.
+    let err = std::str::from_utf8(data).expect_err("invalid UTF-8 originated in source text");
+    Error::Syntax(
+        ParseErrorCode::InvalidStringValue,
+        start + err.valid_up_to() + 1,
+    )
+}
+
+/// Decodes the escapes of `data` into `buf`, copying the text between them
+/// as it is. `idx` moves past each byte of `data` read, so that it reports
+/// where an invalid escape is, and ends past all of them.
+fn unescape_into(
+    mut data: &[u8],
+    escapes: Escapes,
+    idx: &mut usize,
+    buf: &mut Vec<u8>,
+) -> Result<(), Error> {
+    // The text between escapes is often a few bytes, so copy it a byte at
+    // a time rather than search for the next backslash first.
+    while let Some((&byte, rest)) = data.split_first() {
         *idx += 1;
-        let byte = data[0];
         if byte == b'\\' {
-            data = &data[1..];
-            data = parse_escaped_string(data, idx, &mut str_buf)?;
-            buf.extend_from_slice(str_buf.as_bytes());
-            str_buf.clear();
+            data = parse_escaped_string(rest, escapes, idx, buf)?;
         } else {
             buf.push(byte);
-            data = &data[1..];
+            data = rest;
         }
     }
-    String::from_utf8(buf).map_err(|_| Error::Syntax(ParseErrorCode::InvalidStringValue, *idx))
+    Ok(())
+}
+
+/// Appends `ch` to `buf` as UTF-8.
+#[inline]
+fn push_char(buf: &mut Vec<u8>, ch: char) {
+    if ch.is_ascii() {
+        buf.push(ch as u8);
+    } else {
+        buf.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
+    }
 }
 
 fn parse_escaped_string<'a>(
     mut data: &'a [u8],
+    escapes: Escapes,
     idx: &mut usize,
-    str_buf: &mut String,
+    str_buf: &mut Vec<u8>,
 ) -> Result<&'a [u8], Error> {
     if data.is_empty() {
         return Err(Error::Syntax(
@@ -89,19 +171,20 @@ fn parse_escaped_string<'a>(
     *idx += 1;
     data = &data[1..];
     match byte {
-        b'\\' => str_buf.push(BS),
-        b'"' => str_buf.push(QU),
-        b'/' => str_buf.push(SD),
-        b'b' => str_buf.push(BB),
-        b'f' => str_buf.push(FF),
-        b'n' => str_buf.push(NN),
-        b'r' => str_buf.push(RR),
-        b't' => str_buf.push(TT),
+        b'\\' => push_char(str_buf, BS),
+        b'"' => push_char(str_buf, QU),
+        b'\'' if escapes == Escapes::Extended => str_buf.push(b'\''),
+        b'/' => push_char(str_buf, SD),
+        b'b' => push_char(str_buf, BB),
+        b'f' => push_char(str_buf, FF),
+        b'n' => push_char(str_buf, NN),
+        b'r' => push_char(str_buf, RR),
+        b't' => push_char(str_buf, TT),
         b'u' => {
             let mut numbers = [0u8; UNICODE_LEN];
             // Parse the first Unicode escape sequence
-            data = parse_unicode_escape(data, idx, &mut numbers)?;
-            let hex = decode_hex_escape(&numbers, idx)?;
+            let hex;
+            (data, hex) = parse_unicode_escape(data, idx, &mut numbers)?;
 
             let c = match hex {
                 0xDC00..=0xDFFF => {
@@ -130,8 +213,8 @@ fn parse_escaped_string<'a>(
 
                     let mut lower_numbers = [0u8; UNICODE_LEN];
                     // Parse the second Unicode escape sequence
-                    data = parse_unicode_escape(data, idx, &mut lower_numbers)?;
-                    let n2 = decode_hex_escape(&lower_numbers, idx)?;
+                    let n2;
+                    (data, n2) = parse_unicode_escape(data, idx, &mut lower_numbers)?;
                     if !(0xDC00..=0xDFFF).contains(&n2) {
                         encode_invalid_unicode(&numbers, str_buf);
                         encode_invalid_unicode(&lower_numbers, str_buf);
@@ -163,7 +246,7 @@ fn parse_escaped_string<'a>(
                     }
                 },
             };
-            str_buf.push(c);
+            push_char(str_buf, c);
         }
         other => return Err(Error::Syntax(ParseErrorCode::InvalidEscaped(other), *idx)),
     }
@@ -176,53 +259,52 @@ fn parse_escaped_string<'a>(
 /// extracting the hex digits into the provided buffer.
 #[inline]
 fn parse_unicode_escape<'a>(
-    mut data: &'a [u8],
+    data: &'a [u8],
     idx: &mut usize,
     numbers: &mut [u8; UNICODE_LEN],
-) -> Result<&'a [u8], Error> {
-    if data.len() < UNICODE_LEN {
+) -> Result<(&'a [u8], u16), Error> {
+    let braced = data.first() == Some(&b'{');
+    let first = usize::from(braced);
+    let len = UNICODE_LEN + 2 * first;
+    let Some(digits) = data.get(first..first + UNICODE_LEN) else {
+        // The string ends in the digits: a byte among them that is not a
+        // hex digit is invalid; otherwise the byte after `data`, the closing
+        // quote, is where the escape should go on.
+        return Err(
+            match data[first..].iter().position(|b| !b.is_ascii_hexdigit()) {
+                Some(i) => Error::Syntax(
+                    ParseErrorCode::InvalidHex(data[first + i]),
+                    *idx + first + i + 1,
+                ),
+                None => Error::Syntax(
+                    ParseErrorCode::UnexpectedEndOfHexEscape,
+                    *idx + data.len() + 1,
+                ),
+            },
+        );
+    };
+    // The digits are checked before the closing brace, so that the error is
+    // at the first byte that is not as expected.
+    numbers.copy_from_slice(digits);
+    let hex = decode_hex_escape(numbers, *idx + first)?;
+    if braced && data.get(len - 1) != Some(&b'}') {
         return Err(Error::Syntax(
             ParseErrorCode::UnexpectedEndOfHexEscape,
-            *idx,
+            *idx + len,
         ));
     }
-    // Handle \u{XXXX} format (with braces)
-    if data[0] == b'{' {
-        if data.len() < UNICODE_LEN + 2 {
-            return Err(Error::Syntax(
-                ParseErrorCode::UnexpectedEndOfHexEscape,
-                *idx,
-            ));
-        }
-
-        numbers.copy_from_slice(&data[1..UNICODE_LEN + 1]);
-        if data[UNICODE_LEN + 1] != b'}' {
-            return Err(Error::Syntax(
-                ParseErrorCode::UnexpectedEndOfHexEscape,
-                *idx,
-            ));
-        }
-
-        data = &data[UNICODE_LEN + 2..];
-        *idx += UNICODE_LEN + 2;
-    } else {
-        // Standard \uXXXX format
-        numbers.copy_from_slice(&data[..UNICODE_LEN]);
-        data = &data[UNICODE_LEN..];
-        *idx += UNICODE_LEN;
-    }
-
-    Ok(data)
+    *idx += len;
+    Ok((&data[len..], hex))
 }
 
 // https://datatracker.ietf.org/doc/html/rfc8259#section-8.2
 // RFC8259 allow invalid Unicode
 #[inline]
-fn encode_invalid_unicode(numbers: &[u8], str_buf: &mut String) {
-    str_buf.push('\\');
-    str_buf.push('u');
+fn encode_invalid_unicode(numbers: &[u8], str_buf: &mut Vec<u8>) {
+    push_char(str_buf, '\\');
+    push_char(str_buf, 'u');
     for n in numbers {
-        str_buf.push((*n).into());
+        push_char(str_buf, (*n).into());
     }
 }
 
@@ -237,13 +319,16 @@ fn decode_hex_val(val: u8) -> Option<u16> {
 }
 
 #[inline]
-fn decode_hex_escape(numbers: &[u8], idx: &usize) -> Result<u16, Error> {
+fn decode_hex_escape(numbers: &[u8], start: usize) -> Result<u16, Error> {
     let mut n = 0;
-    for number in numbers {
+    for (i, number) in numbers.iter().enumerate() {
         if let Some(hex) = decode_hex_val(*number) {
             n = (n << 4) + hex;
         } else {
-            return Err(Error::Syntax(ParseErrorCode::InvalidHex(*number), *idx));
+            return Err(Error::Syntax(
+                ParseErrorCode::InvalidHex(*number),
+                start + i + 1,
+            ));
         }
     }
     Ok(n)
