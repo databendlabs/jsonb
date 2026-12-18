@@ -34,6 +34,7 @@ fast-float2 = "0.2.3"
 itoa = "1.0"
 jaq-json = "2.0.0"
 jiff = "0.2.10"
+memchr = "2.7"
 nom = "8.0.0"
 num-traits = "0.2.19"
 ordered-float = { version = "5.1.0", default-features = false }
@@ -52,6 +53,7 @@ mockalloc = "0.1.2"
 proptest = "1.7"
 serde_json = "1.0"
 simd-json = "0.19.0"
+sonic-rs = "0.3.17"
 
 [features]
 default = ["databend", "preserve_order", "arbitrary_precision"]
