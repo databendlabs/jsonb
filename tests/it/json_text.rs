@@ -34,7 +34,8 @@ fn serialize_with(raw: RawJsonb<'_>, formatter: impl Formatter) -> Option<String
     Some(String::from_utf8(buf).unwrap())
 }
 
-/// Checks both methods against serde_json, with the documented fallbacks.
+/// Checks the methods that write text against serde_json, with the
+/// documented fallbacks.
 fn assert_same_as_serde(data: &[u8]) {
     let raw = RawJsonb::new(data);
     let compact = serialize_with(raw, CompactFormatter).unwrap_or_else(|| {
@@ -45,6 +46,11 @@ fn assert_same_as_serde(data: &[u8]) {
         }
     });
     assert_eq!(raw.to_string(), compact, "to_string of {data:02x?}");
+    // Appended after other output, which a failed attempt leaves as it was.
+    let mut out = b"prefix ".to_vec();
+    raw.write_string_to(&mut out);
+    let expected = [&b"prefix "[..], compact.as_bytes()].concat();
+    assert_eq!(out, expected, "write_string_to of {data:02x?}");
     let pretty = serialize_with(raw, PrettyFormatter::new()).unwrap_or_else(|| "null".into());
     assert_eq!(
         raw.to_pretty_string(),

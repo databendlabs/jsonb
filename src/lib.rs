@@ -92,6 +92,22 @@ pub use core::value_writer::ObjectWriter;
 pub use core::value_writer::ValueWriter;
 #[cfg(feature = "databend")]
 pub use core::value_writer::JSONB_NULL;
+#[cfg(feature = "databend")]
+pub use core::ArrayVisit;
+#[cfg(feature = "databend")]
+pub use core::Leaf;
+#[cfg(feature = "databend")]
+pub use core::LeafKind;
+#[cfg(feature = "databend")]
+pub use core::LeafPathVisitor;
+#[cfg(feature = "databend")]
+pub use core::LeafPos;
+#[cfg(feature = "databend")]
+pub use core::LeafValue;
+#[cfg(feature = "databend")]
+pub use core::LeafVisitor;
+#[cfg(feature = "databend")]
+pub use core::ObjectVisit;
 pub use error::Error;
 /// The signed 256-bit integer used by [`Decimal256`].
 pub use ethnum::i256;

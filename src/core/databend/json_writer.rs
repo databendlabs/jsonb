@@ -51,15 +51,36 @@ impl JsonWriter {
     /// Returns an error if `raw` is not valid JSONB, or `Error::InvalidUtf8`
     /// if a string in it is not valid UTF-8.
     pub(crate) fn write(raw: RawJsonb<'_>, pretty: bool) -> Result<String> {
+        let mut buf = Vec::with_capacity(raw.len());
+        Self::write_to(raw, pretty, &mut buf)?;
+        // SAFETY: `write_to` wrote nothing but validated UTF-8 into `buf`.
+        Ok(unsafe { String::from_utf8_unchecked(buf) })
+    }
+
+    /// Appends `raw` as JSON text to `out`, as [`JsonWriter::write`] writes
+    /// it. On an error `out` is left as it was.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`JsonWriter::write`].
+    pub(crate) fn write_to(raw: RawJsonb<'_>, pretty: bool, out: &mut Vec<u8>) -> Result<()> {
+        let start = out.len();
+        // The writer appends to the buffer of the caller, which it gives back.
         let mut writer = Self {
-            buf: Vec::with_capacity(raw.len()),
+            buf: std::mem::take(out),
             pretty,
         };
-        writer.write_raw(raw, 0)?;
-        // Strings were copied without validation; check the whole output once.
-        simdutf8::basic::from_utf8(&writer.buf).map_err(|_| Error::InvalidUtf8)?;
-        // SAFETY: `buf` was validated as UTF-8 just above.
-        Ok(unsafe { String::from_utf8_unchecked(writer.buf) })
+        let result = writer.write_raw(raw, 0).and_then(|()| {
+            // Strings were copied without validation; check the output once.
+            simdutf8::basic::from_utf8(&writer.buf[start..])
+                .map(drop)
+                .map_err(|_| Error::InvalidUtf8)
+        });
+        *out = writer.buf;
+        if result.is_err() {
+            out.truncate(start);
+        }
+        result
     }
 
     /// Writes a JSONB value; `depth` is the number of containers enclosing it.
