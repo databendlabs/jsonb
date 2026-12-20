@@ -15,6 +15,7 @@
 //! Tests of `RawJsonb::visit_leaves` and `RawJsonb::visit_leaf_paths`.
 
 mod arrays;
+mod deep;
 mod differential;
 mod events;
 mod generate;
