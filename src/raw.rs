@@ -120,13 +120,42 @@ impl<'a> RawJsonb<'a> {
     /// ```
     #[allow(clippy::inherent_to_string)]
     pub fn to_string(&self) -> String {
-        self.write_json_text(false).unwrap_or_else(|| {
+        let mut out = Vec::with_capacity(self.data.len());
+        self.write_string_to(&mut out);
+        // SAFETY: `write_string_to` writes nothing but UTF-8.
+        unsafe { String::from_utf8_unchecked(out) }
+    }
+
+    /// Appends the value as JSON text to `out`, as [`RawJsonb::to_string`]
+    /// returns it, without allocating a `String`.
+    ///
+    /// Data that is not valid JSONB is appended as in `to_string`: `null`
+    /// for empty data, and the bytes as UTF-8, with invalid sequences
+    /// replaced, otherwise.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use jsonb::OwnedJsonb;
+    /// use jsonb::RawJsonb;
+    ///
+    /// let mut out = b"row: ".to_vec();
+    /// let jsonb = r#"{"a": [1, "x"]}"#.parse::<OwnedJsonb>().unwrap();
+    /// jsonb.as_raw().write_string_to(&mut out);
+    /// assert_eq!(out, br#"row: {"a":[1,"x"]}"#);
+    ///
+    /// out.clear();
+    /// RawJsonb::new(&[]).write_string_to(&mut out);
+    /// assert_eq!(out, b"null");
+    /// ```
+    pub fn write_string_to(&self, out: &mut Vec<u8>) {
+        if JsonWriter::write_to(*self, false, out).is_err() {
             if self.data.is_empty() {
-                "null".to_string()
+                out.extend_from_slice(b"null");
             } else {
-                String::from_utf8_lossy(self.data).to_string()
+                out.extend_from_slice(String::from_utf8_lossy(self.data).as_bytes());
             }
-        })
+        }
     }
 
     /// Converts the JSONB value to a pretty-printed JSON string.
