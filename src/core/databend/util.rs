@@ -104,6 +104,26 @@ impl<'a> RawJsonb<'a> {
         }
     }
 
+    /// The number of elements, read from the header, if this is an array, and
+    /// `None` for any other value. Only the header is read: the rest of the
+    /// value is not checked.
+    pub(crate) fn array_header_len(&self) -> Result<Option<usize>> {
+        match self.read_header(0)? {
+            (ARRAY_CONTAINER_TAG, len) => Ok(Some(len)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The number of members, read from the header, if this is an object, and
+    /// `None` for any other value. Only the header is read: the rest of the
+    /// value is not checked.
+    pub(crate) fn object_header_len(&self) -> Result<Option<usize>> {
+        match self.read_header(0)? {
+            (OBJECT_CONTAINER_TAG, len) => Ok(Some(len)),
+            _ => Ok(None),
+        }
+    }
+
     /// Converts JSONB binary data to a `Value` type
     ///
     /// This function recursively parses JSONB binary data and converts it into

@@ -32,7 +32,7 @@ use jsonb::parse_value;
 use jsonb::ArrayVisit;
 use jsonb::Leaf;
 use jsonb::LeafPathVisitor;
-use jsonb::LeafPos;
+use jsonb::LeafSpan;
 use jsonb::LeafVisitor;
 use jsonb::RawJsonb;
 use jsonb::Value;
@@ -88,7 +88,7 @@ impl Trie {
 struct Leaves<'t> {
     trie: &'t mut Trie,
     arrays: ArrayVisit,
-    leaves: Vec<(u32, LeafPos)>,
+    leaves: Vec<(u32, LeafSpan)>,
 }
 
 impl LeafVisitor<'_> for Leaves<'_> {
@@ -104,7 +104,7 @@ impl LeafVisitor<'_> for Leaves<'_> {
 
     fn leaf(&mut self, node: u32, leaf: Leaf<'_>) {
         self.leaves
-            .push((self.trie.ensure_path_id(node), leaf.pos()));
+            .push((self.trie.ensure_path_id(node), leaf.span()));
     }
 }
 

@@ -129,11 +129,11 @@ fn a_root_that_is_a_leaf_is_reported() {
             let (node, leaf) = keep.leaves[0];
             assert_eq!(node, 7, "{json}");
             assert_eq!(leaf.kind(), kind, "{json}");
-            assert_eq!(leaf.pos().is_empty_container(), empty, "{json}");
+            assert_eq!(leaf.is_empty_container(), empty, "{json}");
             assert_eq!(paths.paths, [7], "{json}");
             // It is copied as the document.
             let mut out = Vec::new();
-            leaf.pos().write_jsonb_to(doc.as_ref(), &mut out).unwrap();
+            leaf.span().write_jsonb_to(doc.as_ref(), &mut out).unwrap();
             assert_eq!(out, doc.as_ref(), "{json}");
         }
     }
@@ -171,7 +171,7 @@ fn keys_and_leaves_outlive_the_visit() {
         .iter()
         .map(|(_, leaf)| {
             let mut out = Vec::new();
-            leaf.pos().write_jsonb_to(doc.as_ref(), &mut out).unwrap();
+            leaf.span().write_jsonb_to(doc.as_ref(), &mut out).unwrap();
             RawJsonb::new(&out).to_string()
         })
         .collect();
@@ -215,15 +215,16 @@ fn a_decimal_tells_its_width_and_scale() {
         RawJsonb::new(&doc).visit_leaves(0, &mut keep).unwrap();
         let leaf = keep.leaves[0].1;
         assert_eq!(leaf.kind(), LeafKind::Decimal);
-        assert_eq!(leaf.pos().decimal_bits(), Some(bits));
+        assert_eq!(leaf.decimal_bits(), Some(bits));
+        assert_eq!(leaf.span().decimal_bits(), Some(bits));
         assert_eq!(leaf.decimal_scale(), Some(scale));
-        assert_eq!(leaf.pos().decimal_scale(&doc), Some(scale));
+        assert_eq!(leaf.span().decimal_scale(&doc), Some(scale));
     }
     // Other leaves are not decimals.
     let doc = parse("1.5e300");
     let mut keep = Keep::default();
     doc.as_raw().visit_leaves(0, &mut keep).unwrap();
     let leaf = keep.leaves[0].1;
-    assert_eq!(leaf.pos().decimal_bits(), None);
+    assert_eq!(leaf.decimal_bits(), None);
     assert_eq!(leaf.decimal_scale(), None);
 }

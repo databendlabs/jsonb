@@ -34,7 +34,7 @@ pub use leaf::ArrayVisit;
 pub use leaf::Leaf;
 pub use leaf::LeafKind;
 pub use leaf::LeafPathVisitor;
-pub use leaf::LeafPos;
+pub use leaf::LeafSpan;
 pub use leaf::LeafValue;
 pub use leaf::LeafVisitor;
 pub use leaf::ObjectVisit;

@@ -14,10 +14,10 @@
 
 // This file contains functions that specifically operate on JSONB array values.
 
-use crate::core::value_writer::append_array_values;
 use crate::core::ArrayBuilder;
 use crate::core::ArrayDistinctBuilder;
 use crate::core::ArrayIterator;
+use crate::core::Entries;
 use crate::core::JsonbItem;
 use crate::core::JsonbItemType;
 use crate::error::*;
@@ -177,9 +177,19 @@ impl RawJsonb<'_> {
     pub fn array_values_to(
         &self,
         out: &mut Vec<u8>,
-        on_value: impl FnMut(usize),
+        mut on_value: impl FnMut(usize),
     ) -> Result<Option<usize>> {
-        append_array_values(*self, out, on_value)
+        // Checks all of the value first, so that nothing is written on error.
+        self.check_decodable()?;
+        let Some(len) = self.array_header_len()? else {
+            return Ok(None);
+        };
+        for entry in Entries::new(*self, len) {
+            // `check_decodable` read every entry, so none fails here.
+            entry?.append_jsonb_to(out);
+            on_value(out.len());
+        }
+        Ok(Some(len))
     }
 
     /// Returns a JSONB array with duplicate elements removed.

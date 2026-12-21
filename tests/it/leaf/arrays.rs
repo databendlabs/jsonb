@@ -90,10 +90,10 @@ impl LeafVisitor<'_> for Collect<'_> {
     }
 
     fn leaf(&mut self, node: usize, leaf: Leaf<'_>) {
-        // The position copies the value that the leaf decodes to.
+        // The span copies the value that the leaf decodes to.
         let mut copied = Vec::new();
-        leaf.pos().write_jsonb_to(self.doc, &mut copied).unwrap();
-        assert_eq!(copied.len(), leaf.pos().jsonb_len());
+        leaf.span().write_jsonb_to(self.doc, &mut copied).unwrap();
+        assert_eq!(copied.len(), leaf.span().jsonb_len());
         assert_eq!(copied, decoded(&leaf).to_vec().unwrap());
         self.leaves.push((self.nodes[node].clone(), copied));
     }
@@ -128,7 +128,7 @@ fn decoded<'a>(leaf: &Leaf<'a>) -> Value<'a> {
         LeafValue::Bool(v) => Value::Bool(v),
         LeafValue::Number(v) => Value::Number(v),
         LeafValue::String(v) => Value::String(v.into()),
-        LeafValue::Container(v) => v.to_value().unwrap(),
+        LeafValue::Array(v) | LeafValue::Object(v) => v.to_value().unwrap(),
         LeafValue::Extension(v) => match v {
             ExtensionValue::Binary(v) => Value::Binary(v),
             ExtensionValue::Date(v) => Value::Date(v),
@@ -137,6 +137,7 @@ fn decoded<'a>(leaf: &Leaf<'a>) -> Value<'a> {
             ExtensionValue::TimestampNtz(v) => Value::TimestampNtz(v),
             ExtensionValue::Interval(v) => Value::Interval(v),
         },
+        other => panic!("a value this test does not know: {other:?}"),
     }
 }
 

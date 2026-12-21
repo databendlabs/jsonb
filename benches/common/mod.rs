@@ -41,6 +41,9 @@ pub struct Doc {
     /// A JSONPath that selects a large array, for the array functions;
     /// `None` uses [`SMALL_ARRAY`].
     pub array_path: Option<&'static str>,
+    /// A JSONPath that selects the array that holds most of the document,
+    /// for copying the elements of an array; `None` uses [`SMALL_ARRAY`].
+    pub largest_array_path: Option<&'static str>,
 }
 
 /// The three documents in `data/` and [`SMALL`]: canada is mostly numbers,
@@ -57,6 +60,7 @@ pub fn docs() -> Vec<Doc> {
             path: "$.features[0].geometry.coordinates[0][0]",
             key: "type",
             array_path: Some("$.features[0].geometry.coordinates[0]"),
+            largest_array_path: Some("$.features[0].geometry.coordinates"),
         },
         Doc {
             name: "citm_catalog",
@@ -64,6 +68,7 @@ pub fn docs() -> Vec<Doc> {
             path: "$.performances[*].seatCategories[*].areas[*].areaId",
             key: "events",
             array_path: Some("$.performances"),
+            largest_array_path: Some("$.performances"),
         },
         Doc {
             name: "twitter",
@@ -71,6 +76,7 @@ pub fn docs() -> Vec<Doc> {
             path: "$.statuses[*].user.screen_name",
             key: "statuses",
             array_path: Some("$.statuses"),
+            largest_array_path: Some("$.statuses"),
         },
         Doc {
             name: "small",
@@ -78,6 +84,7 @@ pub fn docs() -> Vec<Doc> {
             path: "$.addr.city",
             key: "name",
             array_path: None,
+            largest_array_path: None,
         },
     ]
 }

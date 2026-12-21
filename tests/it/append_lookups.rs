@@ -378,3 +378,34 @@ fn members_share_the_nesting_limit_of_raw() {
         }
     }
 }
+
+#[test]
+fn members_under_a_scalar_header_are_copied() {
+    // The number 1 under a scalar header of its own, which no encoder nests
+    // in a container but the readers decode, in an array and an object.
+    let one = container(&[0x2000_0000, 0x2000_0002], &[0x50, 1]);
+    let entry = 0x5000_0000 | one.len() as u32;
+    let array = container(&[0x8000_0001, entry], &one);
+    let object = container(
+        &[0x4000_0001, 0x1000_0001, entry],
+        &[b"a", &one[..]].concat(),
+    );
+
+    let (result, out, ends) = array_values_to(RawJsonb::new(&array));
+    assert_eq!(result, Ok(Some(1)));
+    let values = split(&out, ends.into_iter());
+    assert_eq!(values, [&one[..]]);
+    assert_eq!(RawJsonb::new(values[0]).to_string(), "1");
+
+    let (result, out, ends) = object_each_to(RawJsonb::new(&object));
+    assert_eq!(result, Ok(Some(1)));
+    assert_eq!(split(&out, ends.iter().map(|(_, end)| *end)), [&one[..]]);
+    assert_eq!(ends[0].0, "a");
+
+    // Its scalar is checked as any other.
+    let bad = container(&[0x2000_0000, 0x2000_0001], &[0xFF]);
+    let array = container(&[0x8000_0001, 0x5000_0000 | bad.len() as u32], &bad);
+    let (result, out, ends) = array_values_to(RawJsonb::new(&array));
+    assert!(result.is_err());
+    assert_eq!((&out[..], ends), (&b"prefix"[..], vec![]));
+}
