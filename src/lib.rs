@@ -101,7 +101,7 @@ pub use core::LeafKind;
 #[cfg(feature = "databend")]
 pub use core::LeafPathVisitor;
 #[cfg(feature = "databend")]
-pub use core::LeafPos;
+pub use core::LeafSpan;
 #[cfg(feature = "databend")]
 pub use core::LeafValue;
 #[cfg(feature = "databend")]

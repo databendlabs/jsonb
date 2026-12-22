@@ -28,6 +28,7 @@ use std::cmp::Ordering;
 use std::iter::FusedIterator;
 
 use super::constants::*;
+use super::jentry::JEntry;
 use crate::constants::enter_container;
 use crate::core::databend::util::decode_str;
 use crate::core::ExtensionItem;
@@ -113,6 +114,25 @@ impl<'a> RawEntry<'a> {
     /// The array or object this entry holds; see [`RawEntry::is_container`].
     pub(crate) fn container(&self) -> RawJsonb<'a> {
         RawJsonb::new(self.payload)
+    }
+
+    /// Appends the entry to `out` as a JSONB value of its own: a container as
+    /// it is, and a scalar under a scalar header, the bytes
+    /// `OwnedJsonb::from_item` writes.
+    #[inline]
+    pub(crate) fn append_jsonb_to(&self, out: &mut Vec<u8>) {
+        if self.is_container() {
+            out.extend_from_slice(self.payload);
+        } else {
+            let jentry = JEntry {
+                type_code: self.type_code,
+                // Read through the 28-bit length field, so it fits.
+                length: self.payload.len() as u32,
+            };
+            out.extend_from_slice(&SCALAR_CONTAINER_TAG.to_be_bytes());
+            out.extend_from_slice(&jentry.encoded().to_be_bytes());
+            out.extend_from_slice(self.payload);
+        }
     }
 
     /// Decodes the entry, validating a string as UTF-8.

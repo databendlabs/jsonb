@@ -50,23 +50,26 @@ pub enum LeafKind {
 
 /// The value of a leaf, decoded.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum LeafValue<'a> {
     Null,
     Bool(bool),
     Number(Number),
     String(&'a str),
     Extension(ExtensionValue<'a>),
-    /// An array or an object, as [`LeafKind`] tells.
-    Container(RawJsonb<'a>),
+    /// An array: an empty one, or one that the visitor has as a leaf.
+    Array(RawJsonb<'a>),
+    /// An object: an empty one, or one that the visitor has as a leaf.
+    Object(RawJsonb<'a>),
 }
 
 /// Where a leaf is: its kind and the range of its payload in the bytes that
 /// were visited.
 ///
 /// It is 16 bytes on 64-bit targets and borrows nothing, so that a caller can
-/// keep one for each leaf and decode it later with [`LeafPos::value`].
+/// keep one for each leaf and decode it later with [`LeafSpan::value`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LeafPos {
+pub struct LeafSpan {
     kind: LeafKind,
     /// Whether this is an array or an object with nothing in it.
     empty_container: bool,
@@ -74,7 +77,7 @@ pub struct LeafPos {
     offset: usize,
 }
 
-impl LeafPos {
+impl LeafSpan {
     pub(super) fn new(kind: LeafKind, offset: usize, len: usize) -> Self {
         // A payload is a member of a container, whose `JEntry` holds its
         // length in 28 bits.
@@ -99,19 +102,17 @@ impl LeafPos {
         self.kind
     }
 
-    /// The offset of the payload in the bytes that were visited.
-    pub fn offset(&self) -> usize {
+    /// The offset of the payload in the bytes that were visited: the bytes
+    /// of the value, without the `JEntry` that stores its type and length.
+    pub fn payload_offset(&self) -> usize {
         self.offset
     }
 
-    /// The length of the payload in bytes: zero for null and booleans.
-    pub fn len(&self) -> usize {
+    /// The length of the payload in bytes: zero for null and booleans. The
+    /// length of the leaf as a JSONB value of its own is
+    /// [`LeafSpan::jsonb_len`].
+    pub fn payload_len(&self) -> usize {
         self.len as usize
-    }
-
-    /// Whether the payload is empty, as for null, booleans and `""`.
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
     }
 
     /// Whether the leaf is an array or an object with nothing in it. An
@@ -124,7 +125,7 @@ impl LeafPos {
     /// The width in bits of the type that a decimal is stored as: 64, 128
     /// or 256. `None` if the leaf is not a decimal.
     ///
-    /// [`LeafPos::value`] gives a wider decimal, or a `Float64`, for one
+    /// [`LeafSpan::value`] gives a wider decimal, or a `Float64`, for one
     /// that is out of the range of the type it is stored as, which older
     /// writers stored.
     pub fn decimal_bits(&self) -> Option<u32> {
@@ -138,7 +139,7 @@ impl LeafPos {
         }
     }
 
-    /// The scale of a decimal, read from `buf` as in [`LeafPos::value`]
+    /// The scale of a decimal, read from `buf` as in [`LeafSpan::value`]
     /// without decoding the value. `None` if the leaf is not a decimal or is
     /// outside `buf`.
     pub fn decimal_scale(&self, buf: &[u8]) -> Option<u8> {
@@ -159,19 +160,19 @@ impl LeafPos {
 
     /// The bytes of the payload in `buf`.
     fn payload<'a>(&self, buf: &'a [u8]) -> Result<&'a [u8]> {
-        let end = self.offset.checked_add(self.len());
+        let end = self.offset.checked_add(self.payload_len());
         end.and_then(|end| buf.get(self.offset..end))
             .ok_or(Error::InvalidJsonb)
     }
 
     /// Decodes the leaf from `buf`, the bytes that were visited, or a buffer
-    /// that holds them if the position was moved there with
-    /// [`LeafPos::rebase`].
+    /// that holds them if the span was moved there with
+    /// [`LeafSpan::rebase`].
     ///
     /// # Errors
     ///
     /// Returns an error if `buf` does not hold a value of this kind at the
-    /// position, as when it is not the buffer the position is for.
+    /// span, as when it is not the buffer the span is for.
     pub fn value<'a>(&self, buf: &'a [u8]) -> Result<LeafValue<'a>> {
         let payload = self.payload(buf)?;
         Ok(match self.kind {
@@ -188,7 +189,8 @@ impl LeafPos {
             | LeafKind::TimestampTz
             | LeafKind::TimestampNtz
             | LeafKind::Interval => LeafValue::Extension(ExtensionValue::decode(payload)?),
-            LeafKind::Array | LeafKind::Object => LeafValue::Container(RawJsonb::new(payload)),
+            LeafKind::Array => LeafValue::Array(RawJsonb::new(payload)),
+            LeafKind::Object => LeafValue::Object(RawJsonb::new(payload)),
         })
     }
 
@@ -213,20 +215,20 @@ impl LeafPos {
     }
 
     /// The size in bytes of the leaf as a JSONB value of its own, which
-    /// [`LeafPos::write_jsonb_to`] writes.
+    /// [`LeafSpan::write_jsonb_to`] writes.
     pub fn jsonb_len(&self) -> usize {
         match self.kind {
-            LeafKind::Array | LeafKind::Object => self.len(),
-            _ => 8 + self.len(),
+            LeafKind::Array | LeafKind::Object => self.payload_len(),
+            _ => 8 + self.payload_len(),
         }
     }
 
     /// Appends the leaf to `out` as a JSONB value of its own, copied from
-    /// `buf` as in [`LeafPos::value`].
+    /// `buf` as in [`LeafSpan::value`].
     ///
     /// # Errors
     ///
-    /// Returns `Error::InvalidJsonb` if the position is outside `buf`.
+    /// Returns `Error::InvalidJsonb` if the span is outside `buf`.
     pub fn write_jsonb_to(&self, buf: &[u8], out: &mut Vec<u8>) -> Result<()> {
         let payload = self.payload(buf)?;
         if let Some(tag) = self.scalar_tag() {
@@ -239,30 +241,46 @@ impl LeafPos {
 }
 
 /// A leaf that [`RawJsonb::visit_leaves`] found, which it has validated.
+///
+/// It tells what the leaf is, reading the visited bytes where it needs to.
+/// Its [`LeafSpan`] is what a caller keeps of it, to decode or copy the leaf
+/// later from a buffer that holds those bytes.
 #[derive(Debug, Clone, Copy)]
 pub struct Leaf<'a> {
-    pub(super) pos: LeafPos,
+    pub(super) span: LeafSpan,
     pub(super) doc: &'a [u8],
 }
 
 impl<'a> Leaf<'a> {
     /// Where the leaf is in the bytes that are being visited.
-    pub fn pos(&self) -> LeafPos {
-        self.pos
+    pub fn span(&self) -> LeafSpan {
+        self.span
     }
 
     pub fn kind(&self) -> LeafKind {
-        self.pos.kind
+        self.span.kind
     }
 
-    /// Decodes the leaf; see [`LeafPos::value`].
+    /// Whether the leaf is an array or an object with nothing in it; see
+    /// [`LeafSpan::is_empty_container`].
+    pub fn is_empty_container(&self) -> bool {
+        self.span.is_empty_container()
+    }
+
+    /// The width of the type a decimal is stored as; see
+    /// [`LeafSpan::decimal_bits`].
+    pub fn decimal_bits(&self) -> Option<u32> {
+        self.span.decimal_bits()
+    }
+
+    /// Decodes the leaf; see [`LeafSpan::value`].
     pub fn value(&self) -> Result<LeafValue<'a>> {
-        self.pos.value(self.doc)
+        self.span.value(self.doc)
     }
 
-    /// The scale of a decimal; see [`LeafPos::decimal_scale`].
+    /// The scale of a decimal; see [`LeafSpan::decimal_scale`].
     pub fn decimal_scale(&self) -> Option<u8> {
-        self.pos.decimal_scale(self.doc)
+        self.span.decimal_scale(self.doc)
     }
 }
 

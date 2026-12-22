@@ -19,14 +19,14 @@
 //! names a node for each member and element on the way to a leaf, so that no
 //! path is built here. The walk allocates nothing.
 
-mod pos;
+mod span;
 mod visitor;
 mod walk;
 
-pub use pos::Leaf;
-pub use pos::LeafKind;
-pub use pos::LeafPos;
-pub use pos::LeafValue;
+pub use span::Leaf;
+pub use span::LeafKind;
+pub use span::LeafSpan;
+pub use span::LeafValue;
 pub use visitor::ArrayVisit;
 pub use visitor::LeafPathVisitor;
 pub use visitor::LeafVisitor;

@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `LeafPos`: what a caller keeps of a leaf, and decodes later.
+//! `LeafSpan`: what a caller keeps of a leaf, and decodes later.
 
 use jsonb::ArrayVisit;
 use jsonb::LeafKind;
-use jsonb::LeafPos;
+use jsonb::LeafSpan;
 use jsonb::LeafValue;
 use jsonb::Number;
 use jsonb::OwnedJsonb;
@@ -27,7 +27,7 @@ use super::Trie;
 use super::ROOT;
 
 /// The leaves of `doc`, in key order.
-fn positions(doc: &[u8]) -> Vec<LeafPos> {
+fn spans(doc: &[u8]) -> Vec<LeafSpan> {
     let mut trie = Trie::new();
     let mut visitor = Leaves {
         trie: &mut trie,
@@ -36,13 +36,13 @@ fn positions(doc: &[u8]) -> Vec<LeafPos> {
         leaves: Vec::new(),
     };
     RawJsonb::new(doc).visit_leaves(ROOT, &mut visitor).unwrap();
-    visitor.leaves.into_iter().map(|(_, pos)| pos).collect()
+    visitor.leaves.into_iter().map(|(_, span)| span).collect()
 }
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn a_position_is_16_bytes() {
-    assert_eq!(std::mem::size_of::<LeafPos>(), 16);
+fn a_span_is_16_bytes() {
+    assert_eq!(std::mem::size_of::<LeafSpan>(), 16);
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn kinds_of_scalars() {
     let json = r#"{"a":null,"b":false,"c":true,"d":0,"e":7,"f":-7,"g":1.5e300,
         "i":"s","j":[],"k":{},"l":[1]}"#;
     let doc: OwnedJsonb = json.parse().unwrap();
-    let kinds: Vec<LeafKind> = positions(doc.as_ref()).iter().map(LeafPos::kind).collect();
+    let kinds: Vec<LeafKind> = spans(doc.as_ref()).iter().map(LeafSpan::kind).collect();
     assert_eq!(
         kinds,
         [
@@ -70,10 +70,10 @@ fn kinds_of_scalars() {
 }
 
 #[test]
-fn a_position_moves_with_its_bytes() {
+fn a_span_moves_with_its_bytes() {
     let doc: OwnedJsonb = r#"{"a":"text","b":258,"c":null}"#.parse().unwrap();
     let doc = doc.as_ref();
-    let leaves = positions(doc);
+    let leaves = spans(doc);
 
     // The rows of a column are one after another in a buffer.
     let mut buf = b"another row".to_vec();
@@ -85,12 +85,12 @@ fn a_position_moves_with_its_bytes() {
         panic!("{leaves:?}");
     };
     let text = text.rebase(base);
-    assert_eq!(text.offset(), base + leaves[0].offset());
+    assert_eq!(text.payload_offset(), base + leaves[0].payload_offset());
     assert!(matches!(text.value(&buf), Ok(LeafValue::String("text"))));
     let number = number.rebase(base).value(&buf).unwrap();
     assert!(matches!(number, LeafValue::Number(Number::UInt64(258))));
     assert!(matches!(null.rebase(base).value(&buf), Ok(LeafValue::Null)));
-    assert!(null.is_empty() && !leaves[0].is_empty());
+    assert!(null.payload_len() == 0 && leaves[0].payload_len() > 0);
 
     let mut out = Vec::new();
     text.write_jsonb_to(&buf, &mut out).unwrap();
@@ -99,17 +99,18 @@ fn a_position_moves_with_its_bytes() {
 }
 
 #[test]
-fn a_position_in_other_bytes_is_an_error_or_another_value() {
+fn a_span_in_other_bytes_is_an_error_or_another_value() {
     let doc: OwnedJsonb = r#"{"a":"text","b":258,"c":[1,2]}"#.parse().unwrap();
-    for pos in positions(doc.as_ref()) {
+    for span in spans(doc.as_ref()) {
         // Past the end of the buffer.
-        assert!(pos.value(&doc.as_ref()[..pos.offset()]).is_err() || pos.is_empty());
-        assert!(pos
-            .rebase(usize::MAX - pos.offset())
+        let before = &doc.as_ref()[..span.payload_offset()];
+        assert!(span.value(before).is_err() || span.payload_len() == 0);
+        assert!(span
+            .rebase(usize::MAX - span.payload_offset())
             .value(doc.as_ref())
             .is_err());
         let mut out = Vec::new();
-        assert!(pos
+        assert!(span
             .rebase(1 << 40)
             .write_jsonb_to(doc.as_ref(), &mut out)
             .is_err());
@@ -117,6 +118,6 @@ fn a_position_in_other_bytes_is_an_error_or_another_value() {
         // Bytes that are not this value: decoding fails or gives another
         // value, and does not panic.
         let other = vec![0xff; doc.as_ref().len()];
-        let _ = pos.value(&other);
+        let _ = span.value(&other);
     }
 }

@@ -54,10 +54,17 @@ fn check_leaves(row: &[u8]) -> bool {
     };
     let ok = RawJsonb::new(row).visit_leaves(ROOT, &mut visitor).is_ok();
     let root = visitor.root;
-    let positions = visitor.leaves;
-    let leaves: Vec<RawLeaf> = positions
+    let spans = visitor.leaves;
+    let leaves: Vec<RawLeaf> = spans
         .iter()
-        .map(|(path, pos)| (*path, jentry_tag(pos.kind()), pos.offset(), pos.len()))
+        .map(|(path, span)| {
+            (
+                *path,
+                jentry_tag(span.kind()),
+                span.payload_offset(),
+                span.payload_len(),
+            )
+        })
         .collect();
 
     if row.first().is_some_and(|byte| byte & 0xE0 == 0x80) {
@@ -72,11 +79,11 @@ fn check_leaves(row: &[u8]) -> bool {
     assert_eq!(leaves, expected, "{row:?}");
     assert_eq!(trie.nodes(), expected_trie.nodes(), "{row:?}");
     // Every leaf decodes, and is written as a value that reads the same.
-    for pos in positions.iter().map(|(_, pos)| pos).chain(&root) {
-        pos.value(row).unwrap();
+    for span in spans.iter().map(|(_, span)| span).chain(&root) {
+        span.value(row).unwrap();
         let mut out = Vec::new();
-        pos.write_jsonb_to(row, &mut out).unwrap();
-        assert_eq!(out.len(), pos.jsonb_len());
+        span.write_jsonb_to(row, &mut out).unwrap();
+        assert_eq!(out.len(), span.jsonb_len());
         RawJsonb::new(&out).to_value().unwrap();
     }
     ok

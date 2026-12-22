@@ -19,10 +19,10 @@ mod deep;
 mod differential;
 mod events;
 mod generate;
-mod pos;
 mod reference_codec;
 mod reference_walk;
 mod root;
+mod span;
 
 use std::collections::HashMap;
 
@@ -30,7 +30,7 @@ use jsonb::ArrayVisit;
 use jsonb::Leaf;
 use jsonb::LeafKind;
 use jsonb::LeafPathVisitor;
-use jsonb::LeafPos;
+use jsonb::LeafSpan;
 use jsonb::LeafVisitor;
 
 pub const ROOT: u32 = 0;
@@ -94,9 +94,9 @@ impl Trie {
 pub struct Leaves<'t> {
     pub trie: &'t mut Trie,
     pub arrays: ArrayVisit,
-    pub root: Option<LeafPos>,
-    /// The path id and the position of each leaf.
-    pub leaves: Vec<(u32, LeafPos)>,
+    pub root: Option<LeafSpan>,
+    /// The path id and the span of each leaf.
+    pub leaves: Vec<(u32, LeafSpan)>,
 }
 
 impl LeafVisitor<'_> for Leaves<'_> {
@@ -116,11 +116,11 @@ impl LeafVisitor<'_> for Leaves<'_> {
 
     fn leaf(&mut self, node: u32, leaf: Leaf<'_>) {
         if node == ROOT {
-            self.root = Some(leaf.pos());
+            self.root = Some(leaf.span());
             return;
         }
         let path = self.trie.ensure_path_id(node);
-        self.leaves.push((path, leaf.pos()));
+        self.leaves.push((path, leaf.span()));
     }
 }
 

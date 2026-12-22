@@ -16,8 +16,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::core::value_writer::append_object_entries;
 use crate::core::ArrayBuilder;
+use crate::core::Entries;
 use crate::core::JsonbItem;
 use crate::core::ObjectBuilder;
 use crate::core::ObjectIterator;
@@ -214,9 +214,21 @@ impl RawJsonb<'_> {
     pub fn object_each_to(
         &self,
         out: &mut Vec<u8>,
-        on_entry: impl FnMut(&str, usize),
+        mut on_entry: impl FnMut(&str, usize),
     ) -> Result<Option<usize>> {
-        append_object_entries(*self, out, on_entry)
+        // Checks all of the value first, so that nothing is written on error.
+        self.check_decodable()?;
+        let Some(len) = self.object_header_len()? else {
+            return Ok(None);
+        };
+        let (keys, values) = Entries::object(*self, len)?;
+        for (key, value) in keys.zip(values) {
+            // `check_decodable` read and checked every entry, so none fails here.
+            let key = key?.object_key()?;
+            value?.append_jsonb_to(out);
+            on_entry(key, out.len());
+        }
+        Ok(Some(len))
     }
 
     /// Inserts or updates a key-value pair in a JSONB object.

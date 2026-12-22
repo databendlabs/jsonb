@@ -5,7 +5,7 @@ repository root.
 
 | Bench | What it measures |
 |---|---|
-| `read` | Parsing JSON text into JSONB and reading JSONB: `parse_owned_jsonb`, `from_slice`, `to_value`, `to_string`, `from_raw_jsonb`, `object_each`, `get_by_name`, `select_by_path`, `contains`, `partial_cmp`, `convert_to_comparable`, `strip_nulls` |
+| `read` | Parsing JSON text into JSONB and reading JSONB: `parse_owned_jsonb`, `from_slice`, `to_value`, `to_string`, `from_raw_jsonb`, `object_each`, `object_each_to`, `array_values_to`, `get_by_name`, `select_by_path`, `contains`, `partial_cmp`, `convert_to_comparable`, `strip_nulls` |
 | `write` | Building and modifying JSONB, and encoding other values as JSONB: `build_array`, `object_insert`, `array_insert`, `concat`, `delete_by_name`, `select_array_by_path($.**)`, `to_owned_jsonb(serde_json)`, `Value::to_vec`, `OwnedJsonb::try_from(jaq)` |
 | `array` | `array_distinct`, `array_intersection`, `array_except` and `array_overlap`, each array taken against itself |
 | `json_path` | `parse_json_path` on a simple path, filters with 1 to 256 `&&`/`||` operators, and a field name that contains `&&` |

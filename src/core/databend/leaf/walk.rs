@@ -18,12 +18,12 @@
 
 use super::super::constants::*;
 use super::super::util::decode_str;
-use super::pos::scalar_kind;
+use super::span::scalar_kind;
 use super::ArrayVisit;
 use super::Leaf;
 use super::LeafKind;
 use super::LeafPathVisitor;
-use super::LeafPos;
+use super::LeafSpan;
 use super::LeafVisitor;
 use super::ObjectVisit;
 use crate::constants::enter_container;
@@ -38,6 +38,23 @@ struct Entry<'a> {
 }
 
 impl<'a> RawJsonb<'a> {
+    /// Checks that all of this value decodes: what `ValueWriter::raw` checks,
+    /// and also that every number and extension value has a length that
+    /// decodes, every string and key is UTF-8, and the keys of every object
+    /// are in strictly increasing byte order, as the encoders write them.
+    ///
+    /// It checks what [`check_canonical`] checks, as the leaf walk does, and
+    /// also accepts a value under a scalar header of its own as the root or a
+    /// member. Scalars are checked by their lengths, without decoding them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`check_canonical`], and those of [`scalar_header`] for a
+    /// scalar root.
+    pub(crate) fn check_decodable(&self) -> Result<()> {
+        check_canonical::<true>(*self, 0)
+    }
+
     /// Reads the entry whose `JEntry` is at `jentry` and whose payload
     /// starts at `*offset`, and moves `*offset` past the payload.
     #[inline]
@@ -97,6 +114,13 @@ pub(super) fn visit_leaves<'a, V: LeafVisitor<'a>>(
 /// which no encoder writes, and the errors of [`scalar_kind`].
 fn scalar_container(raw: RawJsonb<'_>, depth: usize) -> Result<(LeafKind, usize)> {
     enter_container(depth)?;
+    scalar_header(raw)
+}
+
+/// Validates the scalar under the scalar header of `raw`, as
+/// [`scalar_container`] does, without counting a level of nesting.
+#[inline]
+fn scalar_header(raw: RawJsonb<'_>) -> Result<(LeafKind, usize)> {
     let jentry = raw.read_jentry(4)?;
     if jentry.type_code == CONTAINER_TAG {
         return Err(Error::InvalidJsonb);
@@ -107,7 +131,7 @@ fn scalar_container(raw: RawJsonb<'_>, depth: usize) -> Result<(LeafKind, usize)
 }
 
 struct Walk<'a, 'v, V> {
-    /// The bytes that the positions of the leaves are in.
+    /// The bytes that the spans of the leaves are in.
     doc: &'a [u8],
     visitor: &'v mut V,
 }
@@ -170,7 +194,7 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
         let offset = base + entry.offset;
         if entry.type_code != CONTAINER_TAG {
             let kind = scalar_kind(entry.type_code, entry.payload)?;
-            self.leaf(node, LeafPos::new(kind, offset, entry.payload.len()));
+            self.leaf(node, LeafSpan::new(kind, offset, entry.payload.len()));
             return Ok(());
         }
         self.container(entry.payload, offset, node, depth)
@@ -192,7 +216,7 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
             // nests one.
             (SCALAR_CONTAINER_TAG, _) => {
                 let (kind, len) = scalar_container(raw, depth)?;
-                self.leaf(node, LeafPos::new(kind, offset + 8, len));
+                self.leaf(node, LeafSpan::new(kind, offset + 8, len));
                 Ok(())
             }
             (OBJECT_CONTAINER_TAG, len)
@@ -206,7 +230,7 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
                 self.array(raw, offset, len, node, depth)
             }
             (header, len) => {
-                check_canonical(raw, depth)?;
+                check_canonical::<false>(raw, depth)?;
                 let kind = if header == ARRAY_CONTAINER_TAG {
                     LeafKind::Array
                 } else {
@@ -219,7 +243,7 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
                 }
                 self.leaf(
                     node,
-                    LeafPos::container(kind, offset, payload.len(), len == 0),
+                    LeafSpan::container(kind, offset, payload.len(), len == 0),
                 );
                 Ok(())
             }
@@ -227,36 +251,73 @@ impl<'a, V: LeafVisitor<'a>> Walk<'a, '_, V> {
     }
 
     #[inline]
-    fn leaf(&mut self, node: V::Node, pos: LeafPos) {
-        self.visitor.leaf(node, Leaf { pos, doc: self.doc });
+    fn leaf(&mut self, node: V::Node, span: LeafSpan) {
+        self.visitor.leaf(
+            node,
+            Leaf {
+                span,
+                doc: self.doc,
+            },
+        );
     }
 }
 
-fn check_canonical(raw: RawJsonb<'_>, depth: usize) -> Result<()> {
-    let depth = enter_container(depth)?;
-    match raw.read_header(0)? {
+/// Checks that the array or object `raw`, nested in `depth` containers, is as
+/// an encoder writes it, with all that is nested in it, so that its bytes can
+/// be copied as a value. Scalars are checked by their lengths, as
+/// [`scalar_kind`] does, without decoding them.
+///
+/// A member that is a scalar under a header of its own, which no encoder
+/// writes but the readers decode, is accepted with `SCALAR_HEADERS` and
+/// rejected without it, as the leaf walk does.
+///
+/// # Errors
+///
+/// Returns an error for invalid UTF-8, numbers and extension values of a
+/// wrong length, entries outside the data, more than 512 nested containers,
+/// and object keys that are not in order or are repeated.
+fn check_canonical<const SCALAR_HEADERS: bool>(raw: RawJsonb<'_>, depth: usize) -> Result<()> {
+    // Only a container counts a level, as `RawJsonb::to_value` counts them.
+    // The leaf walk counts the level before it reads the header.
+    let (depth, header) = if SCALAR_HEADERS {
+        let header = raw.read_header(0)?;
+        if header.0 == SCALAR_CONTAINER_TAG {
+            return scalar_header(raw).map(drop);
+        }
+        (enter_container(depth)?, header)
+    } else {
+        let depth = enter_container(depth)?;
+        (depth, raw.read_header(0)?)
+    };
+    match header {
         (ARRAY_CONTAINER_TAG, len) => {
             let mut offset = 4 + 4 * len;
             for i in 0..len {
-                check_value(raw.read_entry(4 + 4 * i, &mut offset)?, depth)?;
+                check_value::<SCALAR_HEADERS>(raw.read_entry(4 + 4 * i, &mut offset)?, depth)?;
             }
             Ok(())
         }
         (OBJECT_CONTAINER_TAG, len) => {
+            // The values follow the keys, so one pass over the keys finds
+            // where they start.
             let mut key_offset = 4 + 8 * len;
-            let mut value_offset = raw.object_values_start(len)?;
             let mut last_key: Option<&[u8]> = None;
             for i in 0..len {
-                let key = raw.read_entry(4 + 4 * i, &mut key_offset)?.payload;
+                let key = raw.read_entry(4 + 4 * i, &mut key_offset)?;
+                if key.type_code != STRING_TAG {
+                    return Err(Error::InvalidJsonb);
+                }
+                let key = key.payload;
                 if last_key.is_some_and(|last| last >= key) {
                     return Err(Error::InvalidJsonb);
                 }
                 last_key = Some(key);
                 decode_str(key)?;
             }
+            let mut value_offset = key_offset;
             for i in 0..len {
                 let value = raw.read_entry(4 + 4 * (len + i), &mut value_offset)?;
-                check_value(value, depth)?;
+                check_value::<SCALAR_HEADERS>(value, depth)?;
             }
             Ok(())
         }
@@ -264,9 +325,9 @@ fn check_canonical(raw: RawJsonb<'_>, depth: usize) -> Result<()> {
     }
 }
 
-fn check_value(entry: Entry<'_>, depth: usize) -> Result<()> {
+fn check_value<const SCALAR_HEADERS: bool>(entry: Entry<'_>, depth: usize) -> Result<()> {
     if entry.type_code == CONTAINER_TAG {
-        check_canonical(RawJsonb::new(entry.payload), depth)
+        check_canonical::<SCALAR_HEADERS>(RawJsonb::new(entry.payload), depth)
     } else {
         scalar_kind(entry.type_code, entry.payload).map(drop)
     }

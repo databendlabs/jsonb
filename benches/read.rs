@@ -26,6 +26,7 @@ use jsonb::from_raw_jsonb;
 use jsonb::from_slice;
 use jsonb::jsonpath::parse_json_path;
 use jsonb::parse_owned_jsonb;
+use jsonb::OwnedJsonb;
 
 fn bench(c: &mut Criterion) {
     for doc in common::docs() {
@@ -34,6 +35,18 @@ fn bench(c: &mut Criterion) {
         let bytes = owned.as_ref().to_vec();
         let path = parse_json_path(doc.path.as_bytes()).unwrap();
         let text = doc.text.as_slice();
+        let array: OwnedJsonb = match doc.largest_array_path {
+            Some(path) => {
+                let path = parse_json_path(path.as_bytes()).unwrap();
+                raw.select_value_by_path(&path).unwrap().unwrap()
+            }
+            None => common::SMALL_ARRAY.parse().unwrap(),
+        };
+        let array = array.as_raw();
+        // The buffers of a column, which a row is appended to, as Databend
+        // appends the members of a row to a column of values.
+        let mut data = Vec::new();
+        let mut offsets = Vec::new();
 
         let mut group = common::group(c, doc.name);
         group.bench_function("parse_owned_jsonb", |b| {
@@ -48,6 +61,23 @@ fn bench(c: &mut Criterion) {
             b.iter(|| from_raw_jsonb::<serde_json::Value>(&raw).unwrap())
         });
         group.bench_function("object_each", |b| b.iter(|| raw.object_each().unwrap()));
+        group.bench_function("object_each_to", |b| {
+            b.iter(|| {
+                data.clear();
+                offsets.clear();
+                raw.object_each_to(&mut data, |_, end| offsets.push(end))
+                    .unwrap()
+            })
+        });
+        group.bench_function("array_values_to", |b| {
+            b.iter(|| {
+                data.clear();
+                offsets.clear();
+                array
+                    .array_values_to(&mut data, |end| offsets.push(end))
+                    .unwrap()
+            })
+        });
         group.bench_function("get_by_name", |b| {
             b.iter(|| raw.get_by_name(doc.key, false).unwrap())
         });

@@ -158,7 +158,7 @@ impl LeafVisitor<'_> for Rebuild<'_> {
 
     fn leaf(&mut self, _node: (), leaf: Leaf<'_>) {
         let mut bytes = Vec::new();
-        leaf.pos().write_jsonb_to(self.doc, &mut bytes).unwrap();
+        leaf.span().write_jsonb_to(self.doc, &mut bytes).unwrap();
         // The kind tells an array from an object.
         let raw = RawJsonb::new(&bytes);
         assert_eq!(leaf.kind() == LeafKind::Array, raw.is_array().unwrap());
@@ -169,7 +169,8 @@ impl LeafVisitor<'_> for Rebuild<'_> {
             Value::Object(members) => members.is_empty(),
             _ => false,
         };
-        assert_eq!(leaf.pos().is_empty_container(), empty);
+        assert_eq!(leaf.is_empty_container(), empty);
+        assert_eq!(leaf.span().is_empty_container(), empty);
         self.leaf(bytes);
     }
 }
